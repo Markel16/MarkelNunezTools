@@ -3,6 +3,7 @@
 #include "City/PCGCityNodes.h"
 
 #include "City/CityLayout.h"
+#include "City/CityTraffic.h"
 #include "Data/PCGPointData.h"
 #include "Metadata/PCGMetadata.h"
 #include "PCGContext.h"
@@ -35,6 +36,7 @@ namespace PCGCityPins
 	const FName Entrances(TEXT("Entrances"));
 	const FName Cars(TEXT("Cars"));
 	const FName Signs(TEXT("Signs"));
+	const FName TrafficLights(TEXT("TrafficLights"));
 }
 
 namespace PCGCityAssets
@@ -80,6 +82,14 @@ namespace
 		const FName Model(TEXT("Model"));
 		const FName Color(TEXT("Color"));
 		const FName SignType(TEXT("SignType"));
+		const FName TrafficLight(TEXT("TrafficLight"));
+		// The light attributes use the names of the ACityTrafficLight properties the Spawn Actor node fills.
+		const FName IntersectionCenter(TEXT("IntersectionCenter"));
+		const FName Group(TEXT("Group"));
+		const FName CycleOffset(TEXT("CycleOffset"));
+		const FName GreenTime(TEXT("GreenTime"));
+		const FName AmberTime(TEXT("AmberTime"));
+		const FName RedTime(TEXT("RedTime"));
 	}
 
 	enum class ECityAttributes : uint8
@@ -92,6 +102,10 @@ namespace
 		Height = 1 << 4,
 		// The Mesh and Material paths the attribute spawner reads, plus Model, Color and SignType for Inspect.
 		Visual = 1 << 5,
+		// Crossings: whether traffic lights control it.
+		TrafficLight = 1 << 6,
+		// Traffic lights: IntersectionCenter, Group and CycleOffset.
+		Light = 1 << 7,
 	};
 	ENUM_CLASS_FLAGS(ECityAttributes);
 
@@ -110,6 +124,11 @@ namespace
 		{ TEXT("CarVariation"), &FCityParams::CarVariation },
 		{ TEXT("SignDistance"), &FCityParams::SignDistance },
 		{ TEXT("SignSpacing"), &FCityParams::SignSpacing },
+		{ TEXT("TrafficLightRatio"), &FCityParams::TrafficLightRatio },
+		{ TEXT("GreenTime"), &FCityParams::GreenTime },
+		{ TEXT("AmberTime"), &FCityParams::AmberTime },
+		{ TEXT("RedTime"), &FCityParams::RedTime },
+		{ TEXT("LightOffset"), &FCityParams::LightOffset },
 		{ TEXT("StreetWidth"), &FCityParams::StreetWidth },
 		{ TEXT("SidewalkWidth"), &FCityParams::SidewalkWidth },
 		{ TEXT("LotSize"), &FCityParams::LotSize },
@@ -173,6 +192,7 @@ namespace
 			const FPCGMetadataAttribute<bool>* FrontageAttribute = Metadata->GetConstTypedAttribute<bool>(CityAttributes::Frontage);
 			const FPCGMetadataAttribute<FVector>* BlockCenterAttribute = Metadata->GetConstTypedAttribute<FVector>(CityAttributes::BlockCenter);
 			const FPCGMetadataAttribute<double>* HeightAttribute = Metadata->GetConstTypedAttribute<double>(CityAttributes::Height);
+			const FPCGMetadataAttribute<bool>* TrafficLightAttribute = Metadata->GetConstTypedAttribute<bool>(CityAttributes::TrafficLight);
 
 			for (const FPCGPoint& Point : PointData->GetPoints())
 			{
@@ -194,12 +214,13 @@ namespace
 				Piece.bFrontage = FrontageAttribute && FrontageAttribute->GetValueFromItemKey(Key);
 				Piece.BlockCenter = BlockCenterAttribute ? BlockCenterAttribute->GetValueFromItemKey(Key) : FVector::ZeroVector;
 				Piece.Height = HeightAttribute ? HeightAttribute->GetValueFromItemKey(Key) : 0.0;
+				Piece.bTrafficLight = TrafficLightAttribute && TrafficLightAttribute->GetValueFromItemKey(Key);
 			}
 		}
 		return Pieces;
 	}
 
-	void WritePieces(FPCGContext* Context, const FName Pin, TConstArrayView<FCityPiece> Pieces, const ECityAttributes Attributes)
+	UPCGPointData* WritePieces(FPCGContext* Context, const FName Pin, TConstArrayView<FCityPiece> Pieces, const ECityAttributes Attributes)
 	{
 		UPCGPointData* PointData = FPCGContext::NewObject_AnyThread<UPCGPointData>(Context);
 		UPCGMetadata* Metadata = PointData->MutableMetadata();
@@ -219,6 +240,10 @@ namespace
 		FPCGMetadataAttribute<int32>* SignTypeAttribute = CreateIf(ECityAttributes::Visual, CityAttributes::SignType, int32(INDEX_NONE));
 		FPCGMetadataAttribute<FSoftObjectPath>* MeshAttribute = CreateIf(ECityAttributes::Visual, PCGCityAssets::MeshAttribute, FSoftObjectPath());
 		FPCGMetadataAttribute<FSoftObjectPath>* MaterialAttribute = CreateIf(ECityAttributes::Visual, PCGCityAssets::MaterialAttribute, FSoftObjectPath());
+		FPCGMetadataAttribute<bool>* TrafficLightAttribute = CreateIf(ECityAttributes::TrafficLight, CityAttributes::TrafficLight, false);
+		FPCGMetadataAttribute<FVector>* IntersectionCenterAttribute = CreateIf(ECityAttributes::Light, CityAttributes::IntersectionCenter, FVector::ZeroVector);
+		FPCGMetadataAttribute<int32>* GroupAttribute = CreateIf(ECityAttributes::Light, CityAttributes::Group, int32(INDEX_NONE));
+		FPCGMetadataAttribute<double>* CycleOffsetAttribute = CreateIf(ECityAttributes::Light, CityAttributes::CycleOffset, 0.0);
 
 		TArray<FPCGPoint>& Points = PointData->GetMutablePoints();
 		Points.Reserve(Pieces.Num());
@@ -264,11 +289,22 @@ namespace
 				MeshAttribute->SetValue(Point.MetadataEntry, PCGCityAssets::GetShapeMeshPath(Piece.Shape));
 				MaterialAttribute->SetValue(Point.MetadataEntry, PCGCityAssets::GetMaterialPath(PCGCityAssets::GetLookMaterialName(Piece.Look)));
 			}
+			if (TrafficLightAttribute)
+			{
+				TrafficLightAttribute->SetValue(Point.MetadataEntry, Piece.bTrafficLight);
+			}
+			if (IntersectionCenterAttribute)
+			{
+				IntersectionCenterAttribute->SetValue(Point.MetadataEntry, Piece.IntersectionCenter);
+				GroupAttribute->SetValue(Point.MetadataEntry, Piece.LightGroup);
+				CycleOffsetAttribute->SetValue(Point.MetadataEntry, Piece.CycleOffset);
+			}
 		}
 
 		FPCGTaggedData& Output = Context->OutputData.TaggedData.Emplace_GetRef();
 		Output.Data = PointData;
 		Output.Pin = Pin;
+		return PointData;
 	}
 
 	FPCGPinProperties MakePin(const FName Label)
@@ -384,6 +420,11 @@ FCityParams UPCGCityParamsSettings::ToCityParams() const
 	Params.bSpeedLimitSigns = SpeedLimitSigns;
 	Params.SignDistance = SignDistance;
 	Params.SignSpacing = SignSpacing;
+	Params.TrafficLightRatio = TrafficLightRatio;
+	Params.GreenTime = GreenTime;
+	Params.AmberTime = AmberTime;
+	Params.RedTime = RedTime;
+	Params.LightOffset = LightOffset;
 	Params.StreetWidth = StreetWidth;
 	Params.SidewalkWidth = SidewalkWidth;
 	Params.LotSize = LotSize;
@@ -562,6 +603,61 @@ bool UPCGCitySignsSettings::RunLayer(FPCGContext* Context, const FCityParams& Pa
 	// Poles and panels go out together; each point names its own shape and material.
 	Signs.Append(Parts);
 	WritePieces(Context, PCGCityPins::Signs, Signs, ECityAttributes::Visual);
+	return true;
+}
+
+TArray<FName> UPCGCityIntersectionsSettings::GetInputLabels() const { return { PCGCityPins::Crossings, PCGCityPins::Params }; }
+TArray<FName> UPCGCityIntersectionsSettings::GetOutputLabels() const { return { PCGCityPins::Crossings }; }
+
+bool UPCGCityIntersectionsSettings::RunLayer(FPCGContext* Context, const FCityParams& Params) const
+{
+	TArray<FCityPiece> Crossings = ReadPieces(Context, PCGCityPins::Crossings);
+	CityLayout::PickTrafficLightCrossings(Params, Crossings, Context->GetSeed());
+	WritePieces(Context, PCGCityPins::Crossings, Crossings, ECityAttributes::ColRow | ECityAttributes::TrafficLight);
+	return true;
+}
+
+TArray<FName> UPCGCityTrafficLightsSettings::GetInputLabels() const
+{
+	return { PCGCityPins::Streets, PCGCityPins::Crossings, PCGCityPins::Blocks, PCGCityPins::Lamps, PCGCityPins::Trees, PCGCityPins::Params };
+}
+
+TArray<FName> UPCGCityTrafficLightsSettings::GetOutputLabels() const { return { PCGCityPins::TrafficLights }; }
+
+bool UPCGCityTrafficLightsSettings::RunLayer(FPCGContext* Context, const FCityParams& Params) const
+{
+	const TArray<FCityPiece> Lights = CityLayout::BuildTrafficLights(Params,
+		ReadPieces(Context, PCGCityPins::Streets),
+		ReadPieces(Context, PCGCityPins::Crossings),
+		ReadPieces(Context, PCGCityPins::Blocks),
+		ReadPieces(Context, PCGCityPins::Lamps),
+		ReadPieces(Context, PCGCityPins::Trees));
+	UPCGPointData* PointData = WritePieces(Context, PCGCityPins::TrafficLights, Lights, ECityAttributes::ColRow | ECityAttributes::Light);
+
+	// Every light of the city runs the same phase durations.
+	UPCGMetadata* LightMetadata = PointData->MutableMetadata();
+	for (const TPair<FName, double>& Duration : { TPair<FName, double>(CityAttributes::GreenTime, Params.GreenTime),
+		TPair<FName, double>(CityAttributes::AmberTime, Params.AmberTime), TPair<FName, double>(CityAttributes::RedTime, Params.RedTime) })
+	{
+		if (FPCGMetadataAttribute<double>* Attribute = LightMetadata->CreateAttribute<double>(Duration.Key, Duration.Value, false, false))
+		{
+			for (const FPCGPoint& Point : PointData->GetPoints())
+			{
+				Attribute->SetValue(Point.MetadataEntry, Duration.Value);
+			}
+		}
+	}
+
+	FCityTrafficTiming Timing;
+	Timing.Green = Params.GreenTime;
+	Timing.Amber = Params.AmberTime;
+	Timing.Red = Params.RedTime;
+	const FCityTrafficTiming Safe = Timing.MakeSafe();
+	if (!Lights.IsEmpty() && Safe.Red > Timing.Red)
+	{
+		PCGLog::LogWarningOnGraph(FText::Format(LOCTEXT("RedRaised", "Red lasts {0} s instead of {1} s: it must cover the green and amber of the crossing flow plus the all-red moments."),
+			FText::AsNumber(Safe.Red), FText::AsNumber(Timing.Red)), Context);
+	}
 	return true;
 }
 

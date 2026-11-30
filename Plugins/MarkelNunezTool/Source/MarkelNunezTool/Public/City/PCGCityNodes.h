@@ -32,6 +32,7 @@ namespace PCGCityPins
 	MARKELNUNEZTOOL_API extern const FName Entrances;
 	MARKELNUNEZTOOL_API extern const FName Cars;
 	MARKELNUNEZTOOL_API extern const FName Signs;
+	MARKELNUNEZTOOL_API extern const FName TrafficLights;
 }
 
 // Assets the car and sign points name in their Mesh and Material attributes. The graph builder creates the materials.
@@ -121,6 +122,26 @@ public:
 	// One speed limit sign every SignSpacing cm along each street segment; 0 places none.
 	UPROPERTY(BlueprintReadWrite, EditAnywhere, Category = "Signs", meta = (PCG_Overridable, ClampMin = "0"))
 	double SignSpacing = 3000.0;
+
+	// Share of the crossings with traffic lights instead of stop and yield signs (the busiest ones first).
+	UPROPERTY(BlueprintReadWrite, EditAnywhere, Category = "Traffic Lights", meta = (PCG_Overridable, ClampMin = "0", ClampMax = "1"))
+	double TrafficLightRatio = 0.3;
+
+	// Seconds each light stays green.
+	UPROPERTY(BlueprintReadWrite, EditAnywhere, Category = "Traffic Lights", meta = (PCG_Overridable, ClampMin = "1"))
+	double GreenTime = 10.0;
+
+	// Seconds each light stays amber.
+	UPROPERTY(BlueprintReadWrite, EditAnywhere, Category = "Traffic Lights", meta = (PCG_Overridable, ClampMin = "0"))
+	double AmberTime = 3.0;
+
+	// Seconds each light stays red; at least GreenTime + AmberTime + 2 so crossing flows are never green together.
+	UPROPERTY(BlueprintReadWrite, EditAnywhere, Category = "Traffic Lights", meta = (PCG_Overridable, ClampMin = "0"))
+	double RedTime = 15.0;
+
+	// Seconds between the cycles of neighbouring crossings (a green wave); 0 = all crossings change together.
+	UPROPERTY(BlueprintReadWrite, EditAnywhere, Category = "Traffic Lights", meta = (PCG_Overridable))
+	double LightOffset = 2.0;
 
 	UPROPERTY(BlueprintReadWrite, EditAnywhere, Category = "Constants", meta = (PCG_Overridable, ClampMin = "1"))
 	double StreetWidth = 800.0;
@@ -432,6 +453,44 @@ public:
 	virtual FName GetDefaultNodeName() const override { return TEXT("CitySigns"); }
 	virtual FText GetDefaultNodeTitle() const override { return NSLOCTEXT("PCGCity", "SignsTitle", "City Signs"); }
 	virtual FText GetNodeTooltipText() const override { return NSLOCTEXT("PCGCity", "SignsTooltip", "Signs: stop or yield before intersections, direction signs where main streets cross and speed limits along the streets, on the sidewalk facing the traffic."); }
+#endif
+
+	virtual bool RunLayer(FPCGContext* Context, const FCityParams& Params) const override;
+
+protected:
+	virtual TArray<FName> GetInputLabels() const override;
+	virtual TArray<FName> GetOutputLabels() const override;
+};
+
+UCLASS(BlueprintType, ClassGroup = (Procedural))
+class MARKELNUNEZTOOL_API UPCGCityIntersectionsSettings : public UPCGCityLayerSettings
+{
+	GENERATED_BODY()
+
+public:
+#if WITH_EDITOR
+	virtual FName GetDefaultNodeName() const override { return TEXT("CityIntersections"); }
+	virtual FText GetDefaultNodeTitle() const override { return NSLOCTEXT("PCGCity", "IntersectionsTitle", "City Intersections"); }
+	virtual FText GetNodeTooltipText() const override { return NSLOCTEXT("PCGCity", "IntersectionsTooltip", "Traffic lights: marks TrafficLightRatio of the crossings, the busiest first, as controlled by traffic lights (TrafficLight attribute). The rest keep their signs."); }
+#endif
+
+	virtual bool RunLayer(FPCGContext* Context, const FCityParams& Params) const override;
+
+protected:
+	virtual TArray<FName> GetInputLabels() const override;
+	virtual TArray<FName> GetOutputLabels() const override;
+};
+
+UCLASS(BlueprintType, ClassGroup = (Procedural))
+class MARKELNUNEZTOOL_API UPCGCityTrafficLightsSettings : public UPCGCityLayerSettings
+{
+	GENERATED_BODY()
+
+public:
+#if WITH_EDITOR
+	virtual FName GetDefaultNodeName() const override { return TEXT("CityTrafficLights"); }
+	virtual FText GetDefaultNodeTitle() const override { return NSLOCTEXT("PCGCity", "TrafficLightsTitle", "City Traffic Lights"); }
+	virtual FText GetNodeTooltipText() const override { return NSLOCTEXT("PCGCity", "TrafficLightsTooltip", "Traffic lights: one light per approach to each controlled crossing, on the sidewalk facing its traffic, with the attributes the City Traffic Light actor reads (IntersectionCenter, Group, CycleOffset, GreenTime, AmberTime, RedTime)."); }
 #endif
 
 	virtual bool RunLayer(FPCGContext* Context, const FCityParams& Params) const override;

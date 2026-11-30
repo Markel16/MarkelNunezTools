@@ -7,6 +7,7 @@
 #include "Widgets/Input/SButton.h"
 #include "Widgets/Input/SCheckBox.h"
 #include "Widgets/Input/SSpinBox.h"
+#include "Widgets/Layout/SScrollBox.h"
 #include "Widgets/SBoxPanel.h"
 #include "Widgets/Text/STextBlock.h"
 
@@ -65,7 +66,7 @@ TSharedRef<SDockTab> FMarkelNunezToolEditorModule::OnSpawnCityTab(const FSpawnTa
 
 	const auto Generate = [this]()
 	{
-		const bool bGenerated = UCityToolLibrary::GenerateCity(CitySizeMeters, BlockSizeMeters, BuildingDensity, BuildingHeightMeters, BuildingVariation, ParkRatio, ParkTreeDensity, VegetationScaleVariation, ParkingOccupancy, ParkingClearanceMeters, CarVariation, bStopSigns, bYieldSigns, bDirectionSigns, bSpeedLimitSigns, SignDistanceMeters, SignSpacingMeters, CitySeed);
+		const bool bGenerated = UCityToolLibrary::GenerateCity(CitySizeMeters, BlockSizeMeters, BuildingDensity, BuildingHeightMeters, BuildingVariation, ParkRatio, ParkTreeDensity, VegetationScaleVariation, ParkingOccupancy, ParkingClearanceMeters, CarVariation, bStopSigns, bYieldSigns, bDirectionSigns, bSpeedLimitSigns, SignDistanceMeters, SignSpacingMeters, TrafficLightRatio, GreenSeconds, AmberSeconds, RedSeconds, LightOffsetSeconds, CitySeed);
 		CityStatus = bGenerated
 			? FText::Format(NSLOCTEXT("MarkelNunezTool", "CityGenerated", "Generated with seed {0}."), FText::AsNumber(CitySeed))
 			: NSLOCTEXT("MarkelNunezTool", "CityGenerateFailed", "Generation failed, see the Output Log (LogTemp / LogPCG).");
@@ -74,118 +75,151 @@ TSharedRef<SDockTab> FMarkelNunezToolEditorModule::OnSpawnCityTab(const FSpawnTa
 	return SNew(SDockTab)
 		.TabRole(ETabRole::NomadTab)
 		[
-			SNew(SVerticalBox)
-			+ SVerticalBox::Slot().AutoHeight().Padding(4.0f)
+			SNew(SScrollBox)
+			+ SScrollBox::Slot()
 			[
-				MakeRow(NSLOCTEXT("MarkelNunezTool", "CitySizeLabel", "City size (m)"), CitySizeMeters, 50.0, 3000.0)
-			]
-			+ SVerticalBox::Slot().AutoHeight().Padding(4.0f)
-			[
-				MakeRow(NSLOCTEXT("MarkelNunezTool", "BlockSizeLabel", "Block size (m)"), BlockSizeMeters, 15.0, 300.0)
-			]
-			+ SVerticalBox::Slot().AutoHeight().Padding(4.0f)
-			[
-				MakeRow(NSLOCTEXT("MarkelNunezTool", "BuildingDensityLabel", "Building density (0-1)"), BuildingDensity, 0.0, 1.0)
-			]
-			+ SVerticalBox::Slot().AutoHeight().Padding(4.0f)
-			[
-				MakeRow(NSLOCTEXT("MarkelNunezTool", "BuildingHeightLabel", "Building height (m)"), BuildingHeightMeters, 3.0, 300.0)
-			]
-			+ SVerticalBox::Slot().AutoHeight().Padding(4.0f)
-			[
-				MakeRow(NSLOCTEXT("MarkelNunezTool", "BuildingVariationLabel", "Building variation (0-1)"), BuildingVariation, 0.0, 1.0)
-			]
-			+ SVerticalBox::Slot().AutoHeight().Padding(4.0f)
-			[
-				MakeRow(NSLOCTEXT("MarkelNunezTool", "ParkRatioLabel", "Park blocks (0-1)"), ParkRatio, 0.0, 1.0)
-			]
-			+ SVerticalBox::Slot().AutoHeight().Padding(4.0f)
-			[
-				MakeRow(NSLOCTEXT("MarkelNunezTool", "ParkTreeDensityLabel", "Park tree density (0-1)"), ParkTreeDensity, 0.0, 1.0)
-			]
-			+ SVerticalBox::Slot().AutoHeight().Padding(4.0f)
-			[
-				MakeRow(NSLOCTEXT("MarkelNunezTool", "VegetationScaleVariationLabel", "Vegetation scale variation (0-1)"), VegetationScaleVariation, 0.0, 1.0)
-			]
-			+ SVerticalBox::Slot().AutoHeight().Padding(4.0f)
-			[
-				MakeRow(NSLOCTEXT("MarkelNunezTool", "ParkingOccupancyLabel", "Parking occupancy (0-1)"), ParkingOccupancy, 0.0, 1.0)
-			]
-			+ SVerticalBox::Slot().AutoHeight().Padding(4.0f)
-			[
-				MakeRow(NSLOCTEXT("MarkelNunezTool", "ParkingClearanceLabel", "Min distance to crossings (m)"), ParkingClearanceMeters, 0.0, 30.0)
-			]
-			+ SVerticalBox::Slot().AutoHeight().Padding(4.0f)
-			[
-				MakeRow(NSLOCTEXT("MarkelNunezTool", "CarVariationLabel", "Car model and color variation (0-1)"), CarVariation, 0.0, 1.0)
-			]
-			+ SVerticalBox::Slot().AutoHeight().Padding(4.0f)
-			[
-				SNew(SHorizontalBox)
-				+ SHorizontalBox::Slot().AutoWidth().Padding(0.0f, 0.0f, 12.0f, 0.0f)
+				SNew(SVerticalBox)
+				+ SVerticalBox::Slot().AutoHeight().Padding(4.0f)
 				[
-					MakeCheckRow(NSLOCTEXT("MarkelNunezTool", "StopSignsLabel", "Stop"), bStopSigns)
+					MakeRow(NSLOCTEXT("MarkelNunezTool", "CitySizeLabel", "City size (m)"), CitySizeMeters, 50.0, 3000.0)
 				]
-				+ SHorizontalBox::Slot().AutoWidth().Padding(0.0f, 0.0f, 12.0f, 0.0f)
+				+ SVerticalBox::Slot().AutoHeight().Padding(4.0f)
 				[
-					MakeCheckRow(NSLOCTEXT("MarkelNunezTool", "YieldSignsLabel", "Yield"), bYieldSigns)
+					MakeRow(NSLOCTEXT("MarkelNunezTool", "BlockSizeLabel", "Block size (m)"), BlockSizeMeters, 15.0, 300.0)
 				]
-				+ SHorizontalBox::Slot().AutoWidth().Padding(0.0f, 0.0f, 12.0f, 0.0f)
+				+ SVerticalBox::Slot().AutoHeight().Padding(4.0f)
 				[
-					MakeCheckRow(NSLOCTEXT("MarkelNunezTool", "DirectionSignsLabel", "Direction"), bDirectionSigns)
+					MakeRow(NSLOCTEXT("MarkelNunezTool", "BuildingDensityLabel", "Building density (0-1)"), BuildingDensity, 0.0, 1.0)
 				]
-				+ SHorizontalBox::Slot().AutoWidth()
+				+ SVerticalBox::Slot().AutoHeight().Padding(4.0f)
 				[
-					MakeCheckRow(NSLOCTEXT("MarkelNunezTool", "SpeedLimitSignsLabel", "Speed limit"), bSpeedLimitSigns)
+					MakeRow(NSLOCTEXT("MarkelNunezTool", "BuildingHeightLabel", "Building height (m)"), BuildingHeightMeters, 3.0, 300.0)
 				]
-			]
-			+ SVerticalBox::Slot().AutoHeight().Padding(4.0f)
-			[
-				MakeRow(NSLOCTEXT("MarkelNunezTool", "SignDistanceLabel", "Sign distance to intersection (m)"), SignDistanceMeters, 0.0, 20.0)
-			]
-			+ SVerticalBox::Slot().AutoHeight().Padding(4.0f)
-			[
-				MakeRow(NSLOCTEXT("MarkelNunezTool", "SignSpacingLabel", "Speed sign every (m, 0 = none)"), SignSpacingMeters, 0.0, 200.0)
-			]
-			+ SVerticalBox::Slot().AutoHeight().Padding(4.0f)
-			[
-				MakeRow(NSLOCTEXT("MarkelNunezTool", "CitySeedLabel", "Seed"), CitySeed, 0, 999999)
-			]
-			+ SVerticalBox::Slot().AutoHeight().Padding(4.0f, 12.0f, 4.0f, 4.0f)
-			[
-				MakeButton(NSLOCTEXT("MarkelNunezTool", "GenerateCityButton", "Generate"), Generate)
-			]
-			+ SVerticalBox::Slot().AutoHeight().Padding(4.0f)
-			[
-				MakeButton(NSLOCTEXT("MarkelNunezTool", "CleanupCityButton", "Clean up"), [this]()
-				{
-					UCityToolLibrary::CleanupCity();
-					CityStatus = NSLOCTEXT("MarkelNunezTool", "CityCleaned", "City removed. Check the Outliner: nothing should be left.");
-				})
-			]
-			+ SVerticalBox::Slot().AutoHeight().Padding(4.0f)
-			[
-				MakeButton(NSLOCTEXT("MarkelNunezTool", "TestDeterminismButton", "Test determinism"), [this]()
-				{
-					FString Report;
-					const bool bPassed = UCityToolLibrary::TestDeterminism(Report, CitySizeMeters, BlockSizeMeters, BuildingDensity, BuildingHeightMeters, BuildingVariation, ParkRatio, ParkTreeDensity, VegetationScaleVariation, ParkingOccupancy, ParkingClearanceMeters, CarVariation, bStopSigns, bYieldSigns, bDirectionSigns, bSpeedLimitSigns, SignDistanceMeters, SignSpacingMeters);
-					CityStatus = FText::FromString(FString::Printf(TEXT("%s %s"), bPassed ? TEXT("PASSED.") : TEXT("FAILED."), *Report));
-				})
-			]
-			+ SVerticalBox::Slot().AutoHeight().Padding(4.0f)
-			[
-				MakeButton(NSLOCTEXT("MarkelNunezTool", "RebuildGraphsButton", "Rebuild PCG graphs"), [this]()
-				{
-					CityStatus = UCityToolLibrary::BuildCityGraphs()
-						? NSLOCTEXT("MarkelNunezTool", "GraphsBuilt", "PCG_City and its subgraphs were rebuilt in /MarkelNunezTool/City.")
-						: NSLOCTEXT("MarkelNunezTool", "GraphsFailed", "Some graph connections failed, see the Output Log.");
-				})
-			]
-			+ SVerticalBox::Slot().AutoHeight().Padding(4.0f, 12.0f, 4.0f, 4.0f)
-			[
-				SNew(STextBlock)
-				.AutoWrapText(true)
-				.Text_Lambda([this]() { return CityStatus; })
+				+ SVerticalBox::Slot().AutoHeight().Padding(4.0f)
+				[
+					MakeRow(NSLOCTEXT("MarkelNunezTool", "BuildingVariationLabel", "Building variation (0-1)"), BuildingVariation, 0.0, 1.0)
+				]
+				+ SVerticalBox::Slot().AutoHeight().Padding(4.0f)
+				[
+					MakeRow(NSLOCTEXT("MarkelNunezTool", "ParkRatioLabel", "Park blocks (0-1)"), ParkRatio, 0.0, 1.0)
+				]
+				+ SVerticalBox::Slot().AutoHeight().Padding(4.0f)
+				[
+					MakeRow(NSLOCTEXT("MarkelNunezTool", "ParkTreeDensityLabel", "Park tree density (0-1)"), ParkTreeDensity, 0.0, 1.0)
+				]
+				+ SVerticalBox::Slot().AutoHeight().Padding(4.0f)
+				[
+					MakeRow(NSLOCTEXT("MarkelNunezTool", "VegetationScaleVariationLabel", "Vegetation scale variation (0-1)"), VegetationScaleVariation, 0.0, 1.0)
+				]
+				+ SVerticalBox::Slot().AutoHeight().Padding(4.0f)
+				[
+					MakeRow(NSLOCTEXT("MarkelNunezTool", "ParkingOccupancyLabel", "Parking occupancy (0-1)"), ParkingOccupancy, 0.0, 1.0)
+				]
+				+ SVerticalBox::Slot().AutoHeight().Padding(4.0f)
+				[
+					MakeRow(NSLOCTEXT("MarkelNunezTool", "ParkingClearanceLabel", "Min distance to crossings (m)"), ParkingClearanceMeters, 0.0, 30.0)
+				]
+				+ SVerticalBox::Slot().AutoHeight().Padding(4.0f)
+				[
+					MakeRow(NSLOCTEXT("MarkelNunezTool", "CarVariationLabel", "Car model and color variation (0-1)"), CarVariation, 0.0, 1.0)
+				]
+				+ SVerticalBox::Slot().AutoHeight().Padding(4.0f)
+				[
+					SNew(SHorizontalBox)
+					+ SHorizontalBox::Slot().AutoWidth().Padding(0.0f, 0.0f, 12.0f, 0.0f)
+					[
+						MakeCheckRow(NSLOCTEXT("MarkelNunezTool", "StopSignsLabel", "Stop"), bStopSigns)
+					]
+					+ SHorizontalBox::Slot().AutoWidth().Padding(0.0f, 0.0f, 12.0f, 0.0f)
+					[
+						MakeCheckRow(NSLOCTEXT("MarkelNunezTool", "YieldSignsLabel", "Yield"), bYieldSigns)
+					]
+					+ SHorizontalBox::Slot().AutoWidth().Padding(0.0f, 0.0f, 12.0f, 0.0f)
+					[
+						MakeCheckRow(NSLOCTEXT("MarkelNunezTool", "DirectionSignsLabel", "Direction"), bDirectionSigns)
+					]
+					+ SHorizontalBox::Slot().AutoWidth()
+					[
+						MakeCheckRow(NSLOCTEXT("MarkelNunezTool", "SpeedLimitSignsLabel", "Speed limit"), bSpeedLimitSigns)
+					]
+				]
+				+ SVerticalBox::Slot().AutoHeight().Padding(4.0f)
+				[
+					MakeRow(NSLOCTEXT("MarkelNunezTool", "SignDistanceLabel", "Sign distance to intersection (m)"), SignDistanceMeters, 0.0, 20.0)
+				]
+				+ SVerticalBox::Slot().AutoHeight().Padding(4.0f)
+				[
+					MakeRow(NSLOCTEXT("MarkelNunezTool", "SignSpacingLabel", "Speed sign every (m, 0 = none)"), SignSpacingMeters, 0.0, 200.0)
+				]
+				+ SVerticalBox::Slot().AutoHeight().Padding(4.0f)
+				[
+					MakeRow(NSLOCTEXT("MarkelNunezTool", "TrafficLightRatioLabel", "Traffic light crossings (0-1)"), TrafficLightRatio, 0.0, 1.0)
+				]
+				+ SVerticalBox::Slot().AutoHeight().Padding(4.0f)
+				[
+					MakeRow(NSLOCTEXT("MarkelNunezTool", "GreenLabel", "Green (s)"), GreenSeconds, 1.0, 120.0)
+				]
+				+ SVerticalBox::Slot().AutoHeight().Padding(4.0f)
+				[
+					MakeRow(NSLOCTEXT("MarkelNunezTool", "AmberLabel", "Amber (s)"), AmberSeconds, 0.0, 10.0)
+				]
+				+ SVerticalBox::Slot().AutoHeight().Padding(4.0f)
+				[
+					MakeRow(NSLOCTEXT("MarkelNunezTool", "RedLabel", "Red (s, min green + amber + 2)"), RedSeconds, 0.0, 240.0)
+				]
+				+ SVerticalBox::Slot().AutoHeight().Padding(4.0f)
+				[
+					MakeRow(NSLOCTEXT("MarkelNunezTool", "LightOffsetLabel", "Offset between crossings (s)"), LightOffsetSeconds, 0.0, 60.0)
+				]
+				+ SVerticalBox::Slot().AutoHeight().Padding(4.0f)
+				[
+					MakeRow(NSLOCTEXT("MarkelNunezTool", "CitySeedLabel", "Seed"), CitySeed, 0, 999999)
+				]
+				+ SVerticalBox::Slot().AutoHeight().Padding(4.0f, 12.0f, 4.0f, 4.0f)
+				[
+					MakeButton(NSLOCTEXT("MarkelNunezTool", "GenerateCityButton", "Generate"), Generate)
+				]
+				+ SVerticalBox::Slot().AutoHeight().Padding(4.0f)
+				[
+					MakeButton(NSLOCTEXT("MarkelNunezTool", "CleanupCityButton", "Clean up"), [this]()
+					{
+						UCityToolLibrary::CleanupCity();
+						CityStatus = NSLOCTEXT("MarkelNunezTool", "CityCleaned", "City removed. Check the Outliner: nothing should be left.");
+					})
+				]
+				+ SVerticalBox::Slot().AutoHeight().Padding(4.0f)
+				[
+					MakeButton(NSLOCTEXT("MarkelNunezTool", "TestDeterminismButton", "Test determinism"), [this]()
+					{
+						FString Report;
+						const bool bPassed = UCityToolLibrary::TestDeterminism(Report, CitySizeMeters, BlockSizeMeters, BuildingDensity, BuildingHeightMeters, BuildingVariation, ParkRatio, ParkTreeDensity, VegetationScaleVariation, ParkingOccupancy, ParkingClearanceMeters, CarVariation, bStopSigns, bYieldSigns, bDirectionSigns, bSpeedLimitSigns, SignDistanceMeters, SignSpacingMeters, TrafficLightRatio, GreenSeconds, AmberSeconds, RedSeconds, LightOffsetSeconds);
+						CityStatus = FText::FromString(FString::Printf(TEXT("%s %s"), bPassed ? TEXT("PASSED.") : TEXT("FAILED."), *Report));
+					})
+				]
+				+ SVerticalBox::Slot().AutoHeight().Padding(4.0f)
+				[
+					MakeButton(NSLOCTEXT("MarkelNunezTool", "TestTrafficLightsButton", "Test traffic lights"), [this]()
+					{
+						FString Report;
+						const bool bPassed = UCityToolLibrary::TestTrafficLights(Report);
+						CityStatus = FText::FromString(FString::Printf(TEXT("%s %s"), bPassed ? TEXT("PASSED.") : TEXT("FAILED."), *Report));
+					})
+				]
+				+ SVerticalBox::Slot().AutoHeight().Padding(4.0f)
+				[
+					MakeButton(NSLOCTEXT("MarkelNunezTool", "RebuildGraphsButton", "Rebuild PCG graphs"), [this]()
+					{
+						CityStatus = UCityToolLibrary::BuildCityGraphs()
+							? NSLOCTEXT("MarkelNunezTool", "GraphsBuilt", "PCG_City and its subgraphs were rebuilt in /MarkelNunezTool/City.")
+							: NSLOCTEXT("MarkelNunezTool", "GraphsFailed", "Some graph connections failed, see the Output Log.");
+					})
+				]
+				+ SVerticalBox::Slot().AutoHeight().Padding(4.0f, 12.0f, 4.0f, 4.0f)
+				[
+					SNew(STextBlock)
+					.AutoWrapText(true)
+					.Text_Lambda([this]() { return CityStatus; })
+				]
 			]
 		];
 }

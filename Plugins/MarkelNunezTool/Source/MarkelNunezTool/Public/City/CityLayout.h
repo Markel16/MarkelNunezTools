@@ -53,6 +53,15 @@ struct MARKELNUNEZTOOL_API FCityParams
 	double SignDistance = 400.0;
 	double SignSpacing = 3000.0;
 
+	// Traffic lights (improvement): share of the crossings controlled by traffic lights instead of signs,
+	// how long (seconds) each light stays green, amber and red, and the delay (seconds) between one crossing's
+	// cycle and the next one's, so the greens follow each other along the streets.
+	double TrafficLightRatio = 0.3;
+	double GreenTime = 10.0;
+	double AmberTime = 3.0;
+	double RedTime = 15.0;
+	double LightOffset = 2.0;
+
 	// Internal constants.
 	double StreetWidth = 800.0;
 	double SidewalkWidth = 300.0;
@@ -97,6 +106,11 @@ struct MARKELNUNEZTOOL_API FCityParams
 	double SignPropClearance = 80.0;
 	double DirectionSignSetback = 500.0;
 
+	// Box around a traffic light (pole plus head), in cm with the pivot at the base of the pole; it must match
+	// ACityTrafficLight. The head faces +X.
+	FVector TrafficLightBoundsMin = FVector(-13.0, -18.0, 0.0);
+	FVector TrafficLightBoundsMax = FVector(24.0, 18.0, 395.0);
+
 	double Cell() const { return BlockSize + StreetWidth; }
 	int32 CrossingsPerSide() const;
 	bool IsValid(FString* OutError = nullptr) const;
@@ -130,6 +144,15 @@ struct MARKELNUNEZTOOL_API FCityPiece
 	FName Look;
 	int32 SignType = INDEX_NONE;
 
+	// Crossings: true when traffic lights control it instead of stop and yield signs.
+	bool bTrafficLight = false;
+
+	// Traffic lights: the crossing they belong to, the flow they control (0 = traffic along X, 1 = along Y)
+	// and how many seconds that crossing's cycle is delayed.
+	FVector IntersectionCenter = FVector::ZeroVector;
+	int32 LightGroup = INDEX_NONE;
+	double CycleOffset = 0.0;
+
 	// Box sized for the engine's 100 cm basic shapes, which have their pivot at the center.
 	static FCityPiece MakeBox(const FVector& Center, const FVector& Size, double Yaw = 0.0);
 
@@ -160,6 +183,7 @@ struct MARKELNUNEZTOOL_API FCityLayout
 	TArray<FCityPiece> CarParts;
 	TArray<FCityPiece> Signs;
 	TArray<FCityPiece> SignParts;
+	TArray<FCityPiece> TrafficLights;
 };
 
 struct MARKELNUNEZTOOL_API FCityOverlapReport
@@ -229,11 +253,24 @@ namespace CityLayout
 	// Main streets get priority at intersections; rows and columns are those of the crossings grid.
 	MARKELNUNEZTOOL_API bool IsMajorStreet(const FCityParams& Params, int32 RowOrCol);
 
+	// Traffic lights: marks round(TrafficLightRatio * crossings) crossings as controlled by traffic lights, the
+	// busiest first (two main streets, then one, then none; more approaching streets first; ties broken by a
+	// seeded value). The rest keep their stop and yield signs.
+	MARKELNUNEZTOOL_API void PickTrafficLightCrossings(const FCityParams& Params, TArray<FCityPiece>& InOutCrossings, int32 Seed);
+
 	// Traffic signs on the sidewalk, on the driver's right, facing the traffic they address:
 	// stop or yield before intersections depending on which street has priority, direction signs where two
 	// main streets cross, and speed limits every SignSpacing along each segment. Signs move along the curb
 	// to stay clear of lamps and trees. OutSigns holds one pole per sign (with SignType), OutParts the panels.
+	// Crossings with bTrafficLight get no stop or yield signs: their lights decide who goes.
 	MARKELNUNEZTOOL_API void BuildSigns(const FCityParams& Params, TConstArrayView<FCityPiece> Streets, TConstArrayView<FCityPiece> Crossings, TConstArrayView<FCityPiece> Blocks, TConstArrayView<FCityPiece> Lamps, TConstArrayView<FCityPiece> Trees, TArray<FCityPiece>& OutSigns, TArray<FCityPiece>& OutParts);
+
+	// Traffic lights: one light on every approach to a crossing with bTrafficLight, where its stop or yield sign
+	// would stand (sidewalk, driver's right, SignDistance before the crossing, facing the traffic it controls).
+	// On edge streets with no sidewalk on the right it goes on the left one, so every flow sees a light.
+	// Each light carries its crossing, its group (0 = traffic along X, 1 = along Y) and the crossing's
+	// cycle delay, (Col + Row) * LightOffset.
+	MARKELNUNEZTOOL_API TArray<FCityPiece> BuildTrafficLights(const FCityParams& Params, TConstArrayView<FCityPiece> Streets, TConstArrayView<FCityPiece> Crossings, TConstArrayView<FCityPiece> Blocks, TConstArrayView<FCityPiece> Lamps, TConstArrayView<FCityPiece> Trees);
 
 	// Runs every step in order. Used by the tests and the determinism check.
 	MARKELNUNEZTOOL_API FCityLayout Generate(const FCityParams& Params, const FVector& Origin, int32 Seed, FCityOverlapReport* OutReport = nullptr);

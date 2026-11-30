@@ -18,6 +18,7 @@ namespace
 	constexpr uint32 ParkSalt = 0xD6E7F809;
 	constexpr uint32 VegetationSalt = 0x1B2C3D4E;
 	constexpr uint32 CarSalt = 0x5F607182;
+	constexpr uint32 TrafficSalt = 0x93A4B5C6;
 
 	// Car models built from basic shapes: body and cabin sizes (length along the car, width, height) and
 	// how far the cabin sits behind the body center. The first one is used when CarVariation is 0.
@@ -940,73 +941,159 @@ namespace
 	}
 }
 
+namespace
+{
+	// Finds where a pole (sign or traffic light) can stand: on a sidewalk, off the road and clear of lamp posts and tree trunks.
+	class FSidewalkPlacer
+	{
+	public:
+		FSidewalkPlacer(const FCityParams& InParams, TConstArrayView<FCityPiece> Streets, TConstArrayView<FCityPiece> Crossings, TConstArrayView<FCityPiece> Blocks, TConstArrayView<FCityPiece> Lamps, TConstArrayView<FCityPiece> Trees)
+			: Params(InParams)
+			, Sidewalks(FMath::Max(InParams.Cell(), 100.0))
+			, Road(FMath::Max(InParams.Cell(), 100.0))
+			, Obstacles(FMath::Max(InParams.Cell(), 100.0))
+		{
+			for (const FCityPiece& Block : Blocks)
+			{
+				Sidewalks.Add(Block.GetFootprint());
+			}
+			for (const FCityPiece& Crossing : Crossings)
+			{
+				Road.Add(Crossing.GetFootprint());
+				CrossingsByPosition.Add(FIntPoint(FMath::RoundToInt32(Crossing.Location.X), FMath::RoundToInt32(Crossing.Location.Y)), &Crossing);
+			}
+			for (const FCityPiece& Street : Streets)
+			{
+				Road.Add(Street.GetFootprint());
+			}
+			for (TConstArrayView<FCityPiece> Props : { Lamps, Trees })
+			{
+				for (const FCityPiece& Prop : Props)
+				{
+					const FVector2D Trunk(Prop.Location);
+					Obstacles.Add(FBox2D(Trunk - FVector2D(Params.SignPropClearance), Trunk + FVector2D(Params.SignPropClearance)));
+				}
+			}
+		}
+
+		// The crossing a street end leads to, or null at the edge of the city.
+		const FCityPiece* FindCrossing(const FVector2D& Position) const
+		{
+			const FIntPoint Rounded(FMath::RoundToInt32(Position.X), FMath::RoundToInt32(Position.Y));
+			for (int32 DY = -1; DY <= 1; ++DY)
+			{
+				for (int32 DX = -1; DX <= 1; ++DX)
+				{
+					if (const FCityPiece* const* Crossing = CrossingsByPosition.Find(Rounded + FIntPoint(DX, DY)))
+					{
+						return *Crossing;
+					}
+				}
+			}
+			return nullptr;
+		}
+
+		// Slides the pole back along Facing (away from the crossing) until it is clear of lamps and trees.
+		// Returns nothing if it would leave the sidewalk first.
+		TOptional<FVector2D> Place(const FVector2D& Base, const FVector2D& Facing) const
+		{
+			for (int32 Step = 0; Step <= 8; ++Step)
+			{
+				const FVector2D Position = Base + Facing * (Step * 50.0);
+				const FBox2D Pole(Position - FVector2D(Params.SignPoleRadius), Position + FVector2D(Params.SignPoleRadius));
+				if (!Sidewalks.OverlapsAny(Pole) || Road.OverlapsAny(Pole))
+				{
+					return {};
+				}
+				if (!Obstacles.OverlapsAny(Pole))
+				{
+					return Position;
+				}
+			}
+			return {};
+		}
+
+	private:
+		const FCityParams& Params;
+		FFootprintGrid Sidewalks;
+		FFootprintGrid Road;
+		FFootprintGrid Obstacles;
+		TMap<FIntPoint, const FCityPiece*> CrossingsByPosition;
+	};
+
+	// One street end seen by the traffic driving towards it: Drive points to the crossing and Base is where the
+	// pole goes before any sliding, SignDistance before the crossing and on the sidewalk to the driver's right.
+	struct FApproach
+	{
+		const FCityPiece* Crossing = nullptr;
+		FVector2D Drive;
+		FVector2D Right;
+		FVector2D Base;
+		double GroundZ = 0.0;
+		bool bAlongX = false;
+	};
+
+	template <typename FunctionType>
+	void ForEachApproach(const FCityParams& Params, const FStreetFrame& Frame, const FSidewalkPlacer& Placer, FunctionType&& Function)
+	{
+		const double Distance = FMath::Max(Params.SignDistance, 4.0 * Params.SignPoleRadius);
+		const double CurbOffset = Params.StreetWidth / 2.0 + Params.SignCurbOffset;
+		for (const double End : { -1.0, 1.0 })
+		{
+			FApproach Approach;
+			Approach.Drive = Frame.Axis * End;
+			Approach.Crossing = Placer.FindCrossing(Frame.Center + Approach.Drive * (Frame.Length + Params.StreetWidth) / 2.0);
+			if (!Approach.Crossing)
+			{
+				continue;
+			}
+
+			Approach.Right = FVector2D(Approach.Drive.Y, -Approach.Drive.X);
+			Approach.Base = Frame.Center + Approach.Drive * FMath::Max(Frame.Length / 2.0 - Distance, 0.0) + Approach.Right * CurbOffset;
+			Approach.GroundZ = Frame.TopZ - Params.RoadThickness + Params.SidewalkHeight;
+			Approach.bAlongX = Frame.Axis.X != 0.0;
+			Function(Approach);
+		}
+	}
+}
+
+void CityLayout::PickTrafficLightCrossings(const FCityParams& Params, TArray<FCityPiece>& InOutCrossings, const int32 Seed)
+{
+	int32 PerSide = 0;
+	MapByCell(InOutCrossings, PerSide);
+
+	// Busiest first: main streets weigh most, then how many streets arrive (4 inside the city, fewer at the edge).
+	// The seeded value is below 1, so it only breaks ties.
+	TArray<TPair<double, int32>> Order;
+	for (int32 Index = 0; Index < InOutCrossings.Num(); ++Index)
+	{
+		FCityPiece& Crossing = InOutCrossings[Index];
+		Crossing.bTrafficLight = false;
+		const int32 MainStreets = int32(IsMajorStreet(Params, Crossing.Col)) + int32(IsMajorStreet(Params, Crossing.Row));
+		const int32 Approaches = int32(Crossing.Col > 0) + int32(Crossing.Col < PerSide - 1) + int32(Crossing.Row > 0) + int32(Crossing.Row < PerSide - 1);
+		const double Score = MainStreets * 10.0 + Approaches + MakeStream(Crossing.Seed, Seed, TrafficSalt).FRand() * 0.5;
+		Order.Emplace(Score, Index);
+	}
+	Order.StableSort([](const TPair<double, int32>& A, const TPair<double, int32>& B) { return A.Key > B.Key; });
+
+	const int32 Count = FMath::RoundToInt32(FMath::Clamp(Params.TrafficLightRatio, 0.0, 1.0) * InOutCrossings.Num());
+	for (int32 Rank = 0; Rank < Count; ++Rank)
+	{
+		InOutCrossings[Order[Rank].Value].bTrafficLight = true;
+	}
+}
+
 void CityLayout::BuildSigns(const FCityParams& Params, TConstArrayView<FCityPiece> Streets, TConstArrayView<FCityPiece> Crossings, TConstArrayView<FCityPiece> Blocks, TConstArrayView<FCityPiece> Lamps, TConstArrayView<FCityPiece> Trees, TArray<FCityPiece>& OutSigns, TArray<FCityPiece>& OutParts)
 {
 	OutSigns.Reset();
 	OutParts.Reset();
 
-	const double GridCell = FMath::Max(Params.Cell(), 100.0);
-	FFootprintGrid Sidewalks(GridCell);
-	for (const FCityPiece& Block : Blocks)
-	{
-		Sidewalks.Add(Block.GetFootprint());
-	}
-
-	FFootprintGrid Road(GridCell);
-	TMap<FIntPoint, const FCityPiece*> CrossingsByPosition;
-	for (const FCityPiece& Crossing : Crossings)
-	{
-		Road.Add(Crossing.GetFootprint());
-		CrossingsByPosition.Add(FIntPoint(FMath::RoundToInt32(Crossing.Location.X), FMath::RoundToInt32(Crossing.Location.Y)), &Crossing);
-	}
-	for (const FCityPiece& Street : Streets)
-	{
-		Road.Add(Street.GetFootprint());
-	}
-
-	// Lamp posts and tree trunks the sign poles must keep away from.
-	FFootprintGrid Obstacles(GridCell);
-	for (TConstArrayView<FCityPiece> Props : { Lamps, Trees })
-	{
-		for (const FCityPiece& Prop : Props)
-		{
-			const FVector2D Trunk(Prop.Location);
-			Obstacles.Add(FBox2D(Trunk - FVector2D(Params.SignPropClearance), Trunk + FVector2D(Params.SignPropClearance)));
-		}
-	}
-
-	const auto FindCrossing = [&CrossingsByPosition](const FVector2D& Position) -> const FCityPiece*
-	{
-		const FIntPoint Rounded(FMath::RoundToInt32(Position.X), FMath::RoundToInt32(Position.Y));
-		for (int32 DY = -1; DY <= 1; ++DY)
-		{
-			for (int32 DX = -1; DX <= 1; ++DX)
-			{
-				if (const FCityPiece* const* Crossing = CrossingsByPosition.Find(Rounded + FIntPoint(DX, DY)))
-				{
-					return *Crossing;
-				}
-			}
-		}
-		return nullptr;
-	};
-
-	// Slides the sign back along the curb until it is clear of lamps and trees; gives up if it would leave the sidewalk.
+	const FSidewalkPlacer Placer(Params, Streets, Crossings, Blocks, Lamps, Trees);
 	const auto PlaceSign = [&](const ECitySignType Type, const FVector2D& Base, const FVector2D& Facing, const double GroundZ)
 	{
-		for (int32 Step = 0; Step <= 8; ++Step)
+		if (const TOptional<FVector2D> Position = Placer.Place(Base, Facing))
 		{
-			const FVector2D Position = Base + Facing * (Step * 50.0);
-			const FBox2D Pole(Position - FVector2D(Params.SignPoleRadius), Position + FVector2D(Params.SignPoleRadius));
-			if (!Sidewalks.OverlapsAny(Pole) || Road.OverlapsAny(Pole))
-			{
-				return;
-			}
-			if (!Obstacles.OverlapsAny(Pole))
-			{
-				AddSignPieces(Params, Type, Position, Facing, GroundZ, OutSigns, OutParts);
-				return;
-			}
+			AddSignPieces(Params, Type, *Position, Facing, GroundZ, OutSigns, OutParts);
 		}
 	};
 
@@ -1016,31 +1103,24 @@ void CityLayout::BuildSigns(const FCityParams& Params, TConstArrayView<FCityPiec
 	for (const FCityPiece& Street : Streets)
 	{
 		const FStreetFrame Frame(Street);
-		const bool bAlongX = Frame.Axis.X != 0.0;
 		const double GroundZ = Frame.TopZ - Params.RoadThickness + Params.SidewalkHeight;
 
-		for (const double End : { -1.0, 1.0 })
+		ForEachApproach(Params, Frame, Placer, [&](const FApproach& Approach)
 		{
-			// Traffic driving towards this end of the segment, with the sidewalk on its right.
-			const FVector2D Drive = Frame.Axis * End;
-			const FVector2D Right(Drive.Y, -Drive.X);
-			const FCityPiece* Crossing = FindCrossing(Frame.Center + Drive * (Frame.Length + Params.StreetWidth) / 2.0);
-			if (!Crossing)
-			{
-				continue;
-			}
-
+			const FCityPiece* Crossing = Approach.Crossing;
+			const bool bAlongX = Approach.bAlongX;
 			const bool bOwnMajor = IsMajorStreet(Params, bAlongX ? Crossing->Row : Crossing->Col);
 			const bool bCrossMajor = IsMajorStreet(Params, bAlongX ? Crossing->Col : Crossing->Row);
 
 			// Priority: a minor street stops at a main street; between equal streets the ones along Y yield.
-			// If the preferred type is disabled, the other one is used.
+			// If the preferred type is disabled, the other one is used. Where traffic lights decide who goes,
+			// there is no stop or yield sign.
 			TOptional<ECitySignType> Type;
-			if (!bOwnMajor && bCrossMajor)
+			if (!Crossing->bTrafficLight && !bOwnMajor && bCrossMajor)
 			{
 				Type = Params.bStopSigns ? ECitySignType::Stop : ECitySignType::Yield;
 			}
-			else if (bOwnMajor == bCrossMajor && !bAlongX)
+			else if (!Crossing->bTrafficLight && bOwnMajor == bCrossMajor && !bAlongX)
 			{
 				Type = Params.bYieldSigns ? ECitySignType::Yield : ECitySignType::Stop;
 			}
@@ -1049,16 +1129,15 @@ void CityLayout::BuildSigns(const FCityParams& Params, TConstArrayView<FCityPiec
 				Type.Reset();
 			}
 
-			const FVector2D Base = Frame.Center + Drive * FMath::Max(Frame.Length / 2.0 - Distance, 0.0) + Right * CurbOffset;
 			if (Type)
 			{
-				PlaceSign(*Type, Base, -Drive, GroundZ);
+				PlaceSign(*Type, Approach.Base, -Approach.Drive, Approach.GroundZ);
 			}
 			if (Params.bDirectionSigns && bOwnMajor && bCrossMajor)
 			{
-				PlaceSign(ECitySignType::Direction, Base - Drive * Params.DirectionSignSetback, -Drive, GroundZ);
+				PlaceSign(ECitySignType::Direction, Approach.Base - Approach.Drive * Params.DirectionSignSetback, -Approach.Drive, Approach.GroundZ);
 			}
-		}
+		});
 
 		// Speed limits along the segment for both directions, away from the intersection approaches.
 		if (!Params.bSpeedLimitSigns || Params.SignSpacing <= 0.0)
@@ -1088,6 +1167,50 @@ void CityLayout::BuildSigns(const FCityParams& Params, TConstArrayView<FCityPiec
 	}
 }
 
+TArray<FCityPiece> CityLayout::BuildTrafficLights(const FCityParams& Params, TConstArrayView<FCityPiece> Streets, TConstArrayView<FCityPiece> Crossings, TConstArrayView<FCityPiece> Blocks, TConstArrayView<FCityPiece> Lamps, TConstArrayView<FCityPiece> Trees)
+{
+	TArray<FCityPiece> Lights;
+	const FSidewalkPlacer Placer(Params, Streets, Crossings, Blocks, Lamps, Trees);
+	for (const FCityPiece& Street : Streets)
+	{
+		ForEachApproach(Params, FStreetFrame(Street), Placer, [&](const FApproach& Approach)
+		{
+			const FCityPiece& Crossing = *Approach.Crossing;
+			if (!Crossing.bTrafficLight)
+			{
+				return;
+			}
+
+			// Same spot as the stop or yield sign it replaces, facing the traffic it controls.
+			const FVector2D Facing = -Approach.Drive;
+			// Streets on the edge of the city only have a sidewalk on the inner side: if there is none on the right,
+			// the light goes on the opposite sidewalk so every flow still sees its light.
+			const double CurbOffset = Params.StreetWidth / 2.0 + Params.SignCurbOffset;
+			TOptional<FVector2D> Position = Placer.Place(Approach.Base, Facing);
+			if (!Position)
+			{
+				Position = Placer.Place(Approach.Base - Approach.Right * 2.0 * CurbOffset, Facing);
+			}
+			if (!Position)
+			{
+				return;
+			}
+
+			FCityPiece& Light = Lights.AddDefaulted_GetRef();
+			Light.Location = FVector(*Position, Approach.GroundZ);
+			Light.Yaw = FMath::RadiansToDegrees(FMath::Atan2(Facing.Y, Facing.X));
+			Light.LocalBounds = FBox(Params.TrafficLightBoundsMin, Params.TrafficLightBoundsMax);
+			Light.Seed = SeedFromPosition(Light.Location);
+			Light.Col = Crossing.Col;
+			Light.Row = Crossing.Row;
+			Light.IntersectionCenter = Crossing.Location;
+			Light.LightGroup = Approach.bAlongX ? 0 : 1;
+			Light.CycleOffset = (Crossing.Col + Crossing.Row) * Params.LightOffset;
+		});
+	}
+	return Lights;
+}
+
 FCityLayout CityLayout::Generate(const FCityParams& Params, const FVector& Origin, const int32 Seed, FCityOverlapReport* OutReport)
 {
 	FCityLayout Layout;
@@ -1106,7 +1229,9 @@ FCityLayout CityLayout::Generate(const FCityParams& Params, const FVector& Origi
 	BuildCrosswalks(Params, Layout.Streets, Layout.Crosswalks, Layout.CrosswalkStripes);
 	Layout.Entrances = BuildEntrances(Params, Layout.Buildings, Layout.Blocks);
 	BuildParkedCars(Params, Layout.Streets, Layout.Crossings, Layout.Blocks, Layout.Crosswalks, Layout.Entrances, Seed, Layout.Cars, Layout.CarParts);
+	PickTrafficLightCrossings(Params, Layout.Crossings, Seed);
 	BuildSigns(Params, Layout.Streets, Layout.Crossings, Layout.Blocks, Layout.Lamps, Layout.Trees, Layout.Signs, Layout.SignParts);
+	Layout.TrafficLights = BuildTrafficLights(Params, Layout.Streets, Layout.Crossings, Layout.Blocks, Layout.Lamps, Layout.Trees);
 	if (OutReport)
 	{
 		*OutReport = Report;
@@ -1124,5 +1249,6 @@ bool CityLayout::AreEqual(const FCityLayout& A, const FCityLayout& B)
 		&& ArePiecesEqual(A.Lamps, B.Lamps) && ArePiecesEqual(A.Trees, B.Trees)
 		&& ArePiecesEqual(A.Crosswalks, B.Crosswalks) && ArePiecesEqual(A.Entrances, B.Entrances)
 		&& ArePiecesEqual(A.Cars, B.Cars) && ArePiecesEqual(A.CarParts, B.CarParts)
-		&& ArePiecesEqual(A.Signs, B.Signs) && ArePiecesEqual(A.SignParts, B.SignParts);
+		&& ArePiecesEqual(A.Signs, B.Signs) && ArePiecesEqual(A.SignParts, B.SignParts)
+		&& ArePiecesEqual(A.TrafficLights, B.TrafficLights);
 }

@@ -4,8 +4,11 @@
 
 #include "AssetRegistry/AssetRegistryModule.h"
 #include "City/CityLayout.h"
+#include "City/CityTrafficLight.h"
+#include "City/CityTrafficSubsystem.h"
 #include "City/PCGCityNodes.h"
 #include "Editor.h"
+#include "Elements/PCGSpawnActor.h"
 #include "Elements/PCGStaticMeshSpawner.h"
 #include "Elements/PCGUserParameterGet.h"
 #include "Engine/StaticMesh.h"
@@ -15,6 +18,7 @@
 #include "Materials/MaterialInstanceConstant.h"
 #include "MeshSelectors/PCGMeshSelectorByAttribute.h"
 #include "MeshSelectors/PCGMeshSelectorWeighted.h"
+#include "Metadata/PCGObjectPropertyOverride.h"
 #include "Misc/PackageName.h"
 #include "PCGComponent.h"
 #include "PCGGraph.h"
@@ -73,6 +77,11 @@ namespace CityTool
 		{ TEXT("SpeedLimitSigns"), 1.0, true },
 		{ TEXT("SignDistance"), 400.0 },
 		{ TEXT("SignSpacing"), 3000.0 },
+		{ TEXT("TrafficLightRatio"), 0.3 },
+		{ TEXT("GreenTime"), 10.0 },
+		{ TEXT("AmberTime"), 3.0 },
+		{ TEXT("RedTime"), 15.0 },
+		{ TEXT("LightOffset"), 2.0 },
 	};
 
 	UWorld* GetEditorWorld()
@@ -232,7 +241,8 @@ namespace CityTool
 			PCGCityPins::Params, PCGCityPins::Crossings, PCGCityPins::Streets, PCGCityPins::Blocks, PCGCityPins::Lots,
 			PCGCityPins::Built, PCGCityPins::Buildings, PCGCityPins::Lamps, PCGCityPins::Trees, PCGCityPins::Buildable,
 			PCGCityPins::Parks, PCGCityPins::Lawns, PCGCityPins::ParkTrees, PCGCityPins::ParkBushes,
-			PCGCityPins::Crosswalks, PCGCityPins::CrosswalkStripes, PCGCityPins::Entrances, PCGCityPins::Cars, PCGCityPins::Signs };
+			PCGCityPins::Crosswalks, PCGCityPins::CrosswalkStripes, PCGCityPins::Entrances, PCGCityPins::Cars, PCGCityPins::Signs,
+			PCGCityPins::TrafficLights };
 
 		TArray<FName> InputLabels;
 		for (const UPCGPin* Pin : Node->GetInputPins())
@@ -306,6 +316,40 @@ namespace CityTool
 		return Node;
 	}
 
+	// Spawns one City Traffic Light actor per point (not merged into instances: each light changes color on its own)
+	// and copies the point attributes into the actor properties of the same name.
+	UPCGNode* AddTrafficLightSpawner(UPCGGraph* Graph, const int32 X, const int32 Y)
+	{
+		// UPCGSpawnActorSettings is not exported from the PCG module, so the node is created from its class name.
+		// Its fields are public and the setter used here is exported.
+		UClass* SettingsClass = FindObject<UClass>(nullptr, TEXT("/Script/PCG.PCGSpawnActorSettings"));
+		if (!SettingsClass)
+		{
+			UE_LOG(LogTemp, Error, TEXT("The PCG Spawn Actor node class was not found."));
+			return nullptr;
+		}
+
+		UPCGSettings* NodeSettings = nullptr;
+		UPCGNode* Node = Graph->AddNodeOfType(SettingsClass, NodeSettings);
+		Node->SetNodePosition(X, Y);
+
+		UPCGSpawnActorSettings* Settings = static_cast<UPCGSpawnActorSettings*>(NodeSettings);
+		Settings->Option = EPCGSpawnActorOption::NoMerging;
+		Settings->AttachOptions = EPCGAttachOptions::InFolder;
+		// The lights are separate actors, not instances inside the volume: the tag lets Clean up find them.
+		Settings->TagsToAddOnActors = { CityGeneratedTag };
+		Settings->SetTemplateActorClass(ACityTrafficLight::StaticClass());
+		Settings->SpawnedActorPropertyOverrideDescriptions.Reset();
+		for (const TCHAR* Name : { TEXT("IntersectionCenter"), TEXT("Group"), TEXT("CycleOffset"), TEXT("GreenTime"), TEXT("AmberTime"), TEXT("RedTime") })
+		{
+			FPCGAttributePropertyInputSelector Source;
+			Source.SetAttributeName(Name);
+			Settings->SpawnedActorPropertyOverrideDescriptions.Emplace(Source, Name);
+		}
+		Node->UpdateAfterSettingsChangeDuringCreation();
+		return Node;
+	}
+
 	// Datos primero, mallas al final: the only subgraph that turns points into meshes.
 	UPCGGraph* BuildSpawnSubgraph(TArray<UPackage*>& OutPackages, bool& bInOutSucceeded)
 	{
@@ -329,7 +373,7 @@ namespace CityTool
 		const TArray<FName> InputLabels = {
 			PCGCityPins::Streets, PCGCityPins::Crossings, PCGCityPins::Blocks, PCGCityPins::Buildings, PCGCityPins::Lamps, PCGCityPins::Trees,
 			PCGCityPins::Lawns, PCGCityPins::ParkTrees, PCGCityPins::ParkBushes, PCGCityPins::CrosswalkStripes, PCGCityPins::Entrances,
-			PCGCityPins::Cars, PCGCityPins::Signs };
+			PCGCityPins::Cars, PCGCityPins::Signs, PCGCityPins::TrafficLights };
 		SetGraphPins(Graph->GetInputNode(), InputLabels);
 		SetGraphPins(Graph->GetOutputNode(), {});
 		Graph->GetInputNode()->SetNodePosition(-400, 0);
@@ -354,6 +398,14 @@ namespace CityTool
 		Builder.Connect(Input, PCGCityPins::Entrances, AddMeshSpawner(Builder, CubeMeshPath, NoParkingMaterial, 200, 1500), In);
 		Builder.Connect(Input, PCGCityPins::Cars, AddAttributeMeshSpawner(Builder, 200, 1700), In);
 		Builder.Connect(Input, PCGCityPins::Signs, AddAttributeMeshSpawner(Builder, 200, 1900), In);
+		if (UPCGNode* TrafficLights = AddTrafficLightSpawner(Graph, 200, 2100))
+		{
+			Builder.Connect(Input, PCGCityPins::TrafficLights, TrafficLights, In);
+		}
+		else
+		{
+			bInOutSucceeded = false;
+		}
 
 		bInOutSucceeded &= Builder.Succeeded();
 		return Graph;
@@ -400,7 +452,7 @@ namespace CityTool
 		return nullptr;
 	}
 
-	FCityParams MakeParams(const double CitySizeMeters, const double BlockSizeMeters, const double BuildingDensity, const double BuildingHeightMeters, const double BuildingVariation, const double ParkRatio, const double ParkTreeDensity, const double VegetationScaleVariation, const double ParkingOccupancy, const double ParkingClearanceMeters, const double CarVariation, const bool bStopSigns, const bool bYieldSigns, const bool bDirectionSigns, const bool bSpeedLimitSigns, const double SignDistanceMeters, const double SignSpacingMeters)
+	FCityParams MakeParams(const double CitySizeMeters, const double BlockSizeMeters, const double BuildingDensity, const double BuildingHeightMeters, const double BuildingVariation, const double ParkRatio, const double ParkTreeDensity, const double VegetationScaleVariation, const double ParkingOccupancy, const double ParkingClearanceMeters, const double CarVariation, const bool bStopSigns, const bool bYieldSigns, const bool bDirectionSigns, const bool bSpeedLimitSigns, const double SignDistanceMeters, const double SignSpacingMeters, const double TrafficLightRatio, const double GreenSeconds, const double AmberSeconds, const double RedSeconds, const double LightOffsetSeconds)
 	{
 		FCityParams Params;
 		Params.CitySize = CitySizeMeters * MetersToCm;
@@ -420,6 +472,11 @@ namespace CityTool
 		Params.bSpeedLimitSigns = bSpeedLimitSigns;
 		Params.SignDistance = SignDistanceMeters * MetersToCm;
 		Params.SignSpacing = SignSpacingMeters * MetersToCm;
+		Params.TrafficLightRatio = TrafficLightRatio;
+		Params.GreenTime = GreenSeconds;
+		Params.AmberTime = AmberSeconds;
+		Params.RedTime = RedSeconds;
+		Params.LightOffset = LightOffsetSeconds;
 		return Params;
 	}
 }
@@ -446,6 +503,8 @@ bool UCityToolLibrary::BuildCityGraphs()
 	UPCGGraph* EntrancesGraph = BuildLayerSubgraph<UPCGCityEntrancesSettings>(TEXT("SG_CityEntrances"), Packages, bSucceeded);
 	UPCGGraph* ParkingGraph = BuildLayerSubgraph<UPCGCityParkingSettings>(TEXT("SG_CityParking"), Packages, bSucceeded);
 	UPCGGraph* SignsGraph = BuildLayerSubgraph<UPCGCitySignsSettings>(TEXT("SG_CitySigns"), Packages, bSucceeded);
+	UPCGGraph* IntersectionsGraph = BuildLayerSubgraph<UPCGCityIntersectionsSettings>(TEXT("SG_CityIntersections"), Packages, bSucceeded);
+	UPCGGraph* TrafficLightsGraph = BuildLayerSubgraph<UPCGCityTrafficLightsSettings>(TEXT("SG_CityTrafficLights"), Packages, bSucceeded);
 	UPCGGraph* SpawnGraph = BuildSpawnSubgraph(Packages, bSucceeded);
 
 	// Main graph: it only wires the systems together.
@@ -488,14 +547,16 @@ bool UCityToolLibrary::BuildCityGraphs()
 	UPCGNode* Entrances = Builder.AddSubgraph(EntrancesGraph, 2900, 100);
 	UPCGNode* Parking = Builder.AddSubgraph(ParkingGraph, 3300, 100);
 	UPCGNode* Signs = Builder.AddSubgraph(SignsGraph, 3300, 450);
+	UPCGNode* Intersections = Builder.AddSubgraph(IntersectionsGraph, 2900, 650);
+	UPCGNode* TrafficLights = Builder.AddSubgraph(TrafficLightsGraph, 3300, 800);
 	UPCGNode* Spawn = Builder.AddSubgraph(SpawnGraph, 3800, -200);
 
-	for (UPCGNode* Layer : { Grid, Streets, Blocks, Parks, ParkVegetation, Lots, Density, Buildings, Props, Overlaps, Crosswalks, Entrances, Parking, Signs })
+	for (UPCGNode* Layer : { Grid, Streets, Blocks, Parks, ParkVegetation, Lots, Density, Buildings, Props, Overlaps, Crosswalks, Entrances, Parking, Signs, Intersections, TrafficLights })
 	{
 		Builder.Connect(Params, PCGCityPins::Params, Layer, PCGCityPins::Params);
 	}
 
-	for (UPCGNode* Consumer : { Streets, Blocks, Props, Overlaps, Parking, Signs, Spawn })
+	for (UPCGNode* Consumer : { Streets, Blocks, Props, Overlaps, Parking, Intersections, Spawn })
 	{
 		Builder.Connect(Grid, PCGCityPins::Crossings, Consumer, PCGCityPins::Crossings);
 	}
@@ -540,6 +601,16 @@ bool UCityToolLibrary::BuildCityGraphs()
 	Builder.Connect(Overlaps, PCGCityPins::Trees, Signs, PCGCityPins::Trees);
 	Builder.Connect(Signs, PCGCityPins::Signs, Spawn, PCGCityPins::Signs);
 
+	// Traffic lights: Intersections decides which crossings get lights; signs and lights both read that choice,
+	// so a crossing has either stop/yield signs or traffic lights, never both.
+	Builder.Connect(Intersections, PCGCityPins::Crossings, Signs, PCGCityPins::Crossings);
+	Builder.Connect(Intersections, PCGCityPins::Crossings, TrafficLights, PCGCityPins::Crossings);
+	Builder.Connect(Streets, PCGCityPins::Streets, TrafficLights, PCGCityPins::Streets);
+	Builder.Connect(Blocks, PCGCityPins::Blocks, TrafficLights, PCGCityPins::Blocks);
+	Builder.Connect(Overlaps, PCGCityPins::Lamps, TrafficLights, PCGCityPins::Lamps);
+	Builder.Connect(Overlaps, PCGCityPins::Trees, TrafficLights, PCGCityPins::Trees);
+	Builder.Connect(TrafficLights, PCGCityPins::TrafficLights, Spawn, PCGCityPins::TrafficLights);
+
 	bSucceeded &= Builder.Succeeded();
 	UEditorLoadingAndSavingUtils::SavePackages(Packages, /*bOnlyDirty=*/false);
 
@@ -565,11 +636,16 @@ bool UCityToolLibrary::GenerateCity(
 	const bool bSpeedLimitSigns,
 	const double SignDistanceMeters,
 	const double SignSpacingMeters,
+	const double TrafficLightRatio,
+	const double GreenSeconds,
+	const double AmberSeconds,
+	const double RedSeconds,
+	const double LightOffsetSeconds,
 	const int32 Seed)
 {
 	using namespace CityTool;
 
-	const FCityParams Params = MakeParams(CitySizeMeters, BlockSizeMeters, BuildingDensity, BuildingHeightMeters, BuildingVariation, ParkRatio, ParkTreeDensity, VegetationScaleVariation, ParkingOccupancy, ParkingClearanceMeters, CarVariation, bStopSigns, bYieldSigns, bDirectionSigns, bSpeedLimitSigns, SignDistanceMeters, SignSpacingMeters);
+	const FCityParams Params = MakeParams(CitySizeMeters, BlockSizeMeters, BuildingDensity, BuildingHeightMeters, BuildingVariation, ParkRatio, ParkTreeDensity, VegetationScaleVariation, ParkingOccupancy, ParkingClearanceMeters, CarVariation, bStopSigns, bYieldSigns, bDirectionSigns, bSpeedLimitSigns, SignDistanceMeters, SignSpacingMeters, TrafficLightRatio, GreenSeconds, AmberSeconds, RedSeconds, LightOffsetSeconds);
 	FString Error;
 	if (!Params.IsValid(&Error))
 	{
@@ -644,6 +720,11 @@ bool UCityToolLibrary::GenerateCity(
 	UPCGGraphParametersHelpers::SetBoolParameter(GraphInstance, TEXT("SpeedLimitSigns"), Params.bSpeedLimitSigns);
 	UPCGGraphParametersHelpers::SetDoubleParameter(GraphInstance, TEXT("SignDistance"), Params.SignDistance);
 	UPCGGraphParametersHelpers::SetDoubleParameter(GraphInstance, TEXT("SignSpacing"), Params.SignSpacing);
+	UPCGGraphParametersHelpers::SetDoubleParameter(GraphInstance, TEXT("TrafficLightRatio"), Params.TrafficLightRatio);
+	UPCGGraphParametersHelpers::SetDoubleParameter(GraphInstance, TEXT("GreenTime"), Params.GreenTime);
+	UPCGGraphParametersHelpers::SetDoubleParameter(GraphInstance, TEXT("AmberTime"), Params.AmberTime);
+	UPCGGraphParametersHelpers::SetDoubleParameter(GraphInstance, TEXT("RedTime"), Params.RedTime);
+	UPCGGraphParametersHelpers::SetDoubleParameter(GraphInstance, TEXT("LightOffset"), Params.LightOffset);
 	PCGComponent->Seed = Seed;
 	PCGComponent->Generate(true);
 	return true;
@@ -664,7 +745,8 @@ void UCityToolLibrary::CleanupCity()
 	{
 		if (Volume->PCGComponent)
 		{
-			Volume->PCGComponent->Cleanup(/*bRemoveComponents=*/true);
+			// Immediate, so the spawned actors (traffic lights) go before the volume that tracks them is destroyed.
+			Volume->PCGComponent->CleanupLocalImmediate(/*bRemoveComponents=*/true, /*bCleanupLocalComponents=*/true);
 		}
 	}
 
@@ -701,9 +783,14 @@ bool UCityToolLibrary::TestDeterminism(
 	const bool bDirectionSigns,
 	const bool bSpeedLimitSigns,
 	const double SignDistanceMeters,
-	const double SignSpacingMeters)
+	const double SignSpacingMeters,
+	const double TrafficLightRatio,
+	const double GreenSeconds,
+	const double AmberSeconds,
+	const double RedSeconds,
+	const double LightOffsetSeconds)
 {
-	const FCityParams Params = CityTool::MakeParams(CitySizeMeters, BlockSizeMeters, BuildingDensity, BuildingHeightMeters, BuildingVariation, ParkRatio, ParkTreeDensity, VegetationScaleVariation, ParkingOccupancy, ParkingClearanceMeters, CarVariation, bStopSigns, bYieldSigns, bDirectionSigns, bSpeedLimitSigns, SignDistanceMeters, SignSpacingMeters);
+	const FCityParams Params = CityTool::MakeParams(CitySizeMeters, BlockSizeMeters, BuildingDensity, BuildingHeightMeters, BuildingVariation, ParkRatio, ParkTreeDensity, VegetationScaleVariation, ParkingOccupancy, ParkingClearanceMeters, CarVariation, bStopSigns, bYieldSigns, bDirectionSigns, bSpeedLimitSigns, SignDistanceMeters, SignSpacingMeters, TrafficLightRatio, GreenSeconds, AmberSeconds, RedSeconds, LightOffsetSeconds);
 	FString Error;
 	if (!Params.IsValid(&Error))
 	{
@@ -717,12 +804,76 @@ bool UCityToolLibrary::TestDeterminism(
 
 	const bool bSameSeedMatches = CityLayout::AreEqual(First, Second);
 	const bool bNewSeedDiffers = !CityLayout::AreEqual(First, Other);
-	Report = FString::Printf(TEXT("Seed 7 twice: %s (%d buildings, %d lamps, %d trees, %d parks, %d cars, %d signs). Seed 8: %s (%d buildings)."),
+	Report = FString::Printf(TEXT("Seed 7 twice: %s (%d buildings, %d lamps, %d trees, %d parks, %d cars, %d signs, %d traffic lights). Seed 8: %s (%d buildings)."),
 		bSameSeedMatches ? TEXT("same city") : TEXT("DIFFERENT city"),
-		First.Buildings.Num(), First.Lamps.Num(), First.Trees.Num(), First.Parks.Num(), First.Cars.Num(), First.Signs.Num(),
+		First.Buildings.Num(), First.Lamps.Num(), First.Trees.Num(), First.Parks.Num(), First.Cars.Num(), First.Signs.Num(), First.TrafficLights.Num(),
 		bNewSeedDiffers ? TEXT("different city") : TEXT("SAME city"),
 		Other.Buildings.Num());
 
 	UE_LOG(LogTemp, Display, TEXT("City determinism: %s"), *Report);
 	return bSameSeedMatches && bNewSeedDiffers;
+}
+
+bool UCityToolLibrary::TestTrafficLights(FString& Report)
+{
+	UWorld* World = CityTool::GetEditorWorld();
+	if (!World)
+	{
+		Report = TEXT("There is no editor world.");
+		return false;
+	}
+
+	// The same network the game runs, fed with the lights the PCG graph spawned.
+	FCityTrafficNetwork Network;
+	TArray<ACityTrafficLight*> Lights;
+	TMap<FIntPoint, uint8> GroupsByCrossing;
+	double Cycle = 0.0;
+	for (TActorIterator<ACityTrafficLight> It(World); It; ++It)
+	{
+		Lights.Add(*It);
+		Network.AddLight(*It);
+		GroupsByCrossing.FindOrAdd(It->GetIntersectionKey()) |= 1 << FMath::Clamp(It->Group, 0, 1);
+		Cycle = FMath::Max(Cycle, It->GetTiming().GetCycle());
+	}
+	if (Lights.IsEmpty())
+	{
+		Report = TEXT("There are no traffic lights in the level. Generate the city with Traffic light crossings above 0.");
+		return false;
+	}
+
+	// Two full cycles from the start of the game in 0.1 s steps, counting every step where a crossing showed
+	// green or amber to both flows, and which light groups got their green.
+	constexpr double Step = 0.1;
+	const int32 Steps = FMath::CeilToInt32(2.0 * Cycle / Step);
+	int32 ConflictSteps = 0;
+	TSet<FIntVector> GreenGroups;
+	for (int32 Index = 0; Index <= Steps; ++Index)
+	{
+		ConflictSteps += Network.Update(Index * Step);
+		for (const ACityTrafficLight* Light : Lights)
+		{
+			if (Light->GetLightState() == ECityLightState::Green)
+			{
+				GreenGroups.Add(FIntVector(Light->GetIntersectionKey().X, Light->GetIntersectionKey().Y, Light->Group));
+			}
+		}
+	}
+	Network.Update(0.0);
+
+	int32 NeverGreen = 0;
+	int32 SingleFlowCrossings = 0;
+	for (const TPair<FIntPoint, uint8>& Crossing : GroupsByCrossing)
+	{
+		SingleFlowCrossings += Crossing.Value != 0b11 ? 1 : 0;
+		for (int32 Group = 0; Group < 2; ++Group)
+		{
+			NeverGreen += (Crossing.Value & (1 << Group)) && !GreenGroups.Contains(FIntVector(Crossing.Key.X, Crossing.Key.Y, Group)) ? 1 : 0;
+		}
+	}
+
+	const bool bPassed = ConflictSteps == 0 && NeverGreen == 0 && SingleFlowCrossings == 0;
+	Report = FString::Printf(TEXT("%d crossings with %d lights, %.1f s cycle simulated twice: %d moments with crossing flows both allowed (must be 0), %d light groups that never turned green, %d crossings with lights for only one flow."),
+		Network.GetNumIntersections(), Lights.Num(), Cycle, ConflictSteps, NeverGreen, SingleFlowCrossings);
+	UE_LOG(LogTemp, Display, TEXT("City traffic lights: %s %s"), bPassed ? TEXT("PASSED.") : TEXT("FAILED."), *Report);
+	return bPassed;
 }

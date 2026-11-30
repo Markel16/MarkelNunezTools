@@ -61,6 +61,11 @@ private:
 	bool bSpeedLimitSigns = true;
 	double SignDistanceMeters = 4.0;
 	double SignSpacingMeters = 30.0;
+	double TrafficLightRatio = 0.3;
+	double GreenSeconds = 10.0;
+	double AmberSeconds = 3.0;
+	double RedSeconds = 15.0;
+	double LightOffsetSeconds = 2.0;
 	int32 CitySeed = 1234;
 	FText CityStatus;
 

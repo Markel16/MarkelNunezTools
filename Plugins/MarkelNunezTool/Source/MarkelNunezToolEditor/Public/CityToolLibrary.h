@@ -39,6 +39,11 @@ public:
 		bool bSpeedLimitSigns = true,
 		double SignDistanceMeters = 4.0,
 		double SignSpacingMeters = 30.0,
+		double TrafficLightRatio = 0.3,
+		double GreenSeconds = 10.0,
+		double AmberSeconds = 3.0,
+		double RedSeconds = 15.0,
+		double LightOffsetSeconds = 2.0,
 		int32 Seed = 1234);
 
 	// Removes everything PCG generated and every actor tagged CityGenerated, including the City volume.
@@ -64,5 +69,16 @@ public:
 		bool bDirectionSigns = true,
 		bool bSpeedLimitSigns = true,
 		double SignDistanceMeters = 4.0,
-		double SignSpacingMeters = 30.0);
+		double SignSpacingMeters = 30.0,
+		double TrafficLightRatio = 0.3,
+		double GreenSeconds = 10.0,
+		double AmberSeconds = 3.0,
+		double RedSeconds = 15.0,
+		double LightOffsetSeconds = 2.0);
+
+	// Runs the traffic lights of the generated city for two full cycles without playing: groups the City Traffic
+	// Light actors by crossing, steps the same network the game uses every 0.1 s and fails if any crossing ever lets
+	// both flows move, or if a direction never gets its green. The lights are left as the game starts them.
+	UFUNCTION(BlueprintCallable, Category = "Markel Nunez Tools|City")
+	static bool TestTrafficLights(FString& Report);
 };
