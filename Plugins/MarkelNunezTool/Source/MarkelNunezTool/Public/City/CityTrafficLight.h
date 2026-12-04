@@ -28,9 +28,14 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Traffic Light")
 	FVector IntersectionCenter = FVector::ZeroVector;
 
-	// 0 = controls the traffic along X, 1 = along Y. The two groups of a crossing are never green together.
-	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Traffic Light", meta = (ClampMin = "0", ClampMax = "1"))
+	// The flow this light controls (0 = the one with priority, it starts green). Groups of a crossing take turns
+	// and are never green together.
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Traffic Light", meta = (ClampMin = "0"))
 	int32 Group = 0;
+
+	// How many flows (groups) the crossing has.
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Traffic Light", meta = (ClampMin = "2"))
+	int32 GroupCount = 2;
 
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Traffic Light", meta = (ClampMin = "1", Units = "s"))
 	double GreenTime = 10.0;
@@ -38,7 +43,8 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Traffic Light", meta = (ClampMin = "0", Units = "s"))
 	double AmberTime = 3.0;
 
-	// Raised at runtime to at least GreenTime + AmberTime + 2 s: the crossing flow needs that long for its own turn.
+	// Raised at runtime to at least (GroupCount - 1) * (GreenTime + AmberTime) + GroupCount s: the other flows need
+	// that long for their own turns.
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Traffic Light", meta = (ClampMin = "0", Units = "s"))
 	double RedTime = 15.0;
 

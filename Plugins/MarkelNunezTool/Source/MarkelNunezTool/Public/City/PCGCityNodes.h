@@ -17,6 +17,7 @@ namespace PCGCityPins
 	MARKELNUNEZTOOL_API extern const FName Crossings;
 	MARKELNUNEZTOOL_API extern const FName Streets;
 	MARKELNUNEZTOOL_API extern const FName Blocks;
+	MARKELNUNEZTOOL_API extern const FName BlockTiles;
 	MARKELNUNEZTOOL_API extern const FName Lots;
 	MARKELNUNEZTOOL_API extern const FName Built;
 	MARKELNUNEZTOOL_API extern const FName Buildings;
@@ -29,6 +30,7 @@ namespace PCGCityPins
 	MARKELNUNEZTOOL_API extern const FName ParkBushes;
 	MARKELNUNEZTOOL_API extern const FName Crosswalks;
 	MARKELNUNEZTOOL_API extern const FName CrosswalkStripes;
+	MARKELNUNEZTOOL_API extern const FName LaneMarkings;
 	MARKELNUNEZTOOL_API extern const FName Entrances;
 	MARKELNUNEZTOOL_API extern const FName Cars;
 	MARKELNUNEZTOOL_API extern const FName Signs;
@@ -41,6 +43,8 @@ namespace PCGCityAssets
 	MARKELNUNEZTOOL_API extern const TCHAR* const CityFolder;
 	MARKELNUNEZTOOL_API extern const FName MeshAttribute;
 	MARKELNUNEZTOOL_API extern const FName MaterialAttribute;
+	// The right-triangle prism the graph builder creates to fill block polygons (ECityShape::Wedge).
+	MARKELNUNEZTOOL_API extern const TCHAR* const WedgeMeshName;
 
 	MARKELNUNEZTOOL_API FString GetLookMaterialName(FName Look);
 	MARKELNUNEZTOOL_API FSoftObjectPath GetShapeMeshPath(ECityShape Shape);
@@ -67,17 +71,48 @@ public:
 	UPROPERTY(BlueprintReadWrite, EditAnywhere, Category = "City", meta = (PCG_Overridable, ClampMin = "100"))
 	double CitySize = 40000.0;
 
-	UPROPERTY(BlueprintReadWrite, EditAnywhere, Category = "City", meta = (PCG_Overridable, ClampMin = "100"))
-	double BlockSize = 6000.0;
+	// Street network algorithm.
+	UPROPERTY(BlueprintReadWrite, EditAnywhere, Category = "Street Network", meta = (PCG_Overridable))
+	ECityStreetLayout StreetLayout = ECityStreetLayout::Voronoi;
 
+	// 0 = regular pattern, 1 = fully irregular.
+	UPROPERTY(BlueprintReadWrite, EditAnywhere, Category = "Street Network", meta = (PCG_Overridable, ClampMin = "0", ClampMax = "1"))
+	double Irregularity = 0.7;
+
+	// Generator points (Voronoi) or blocks (subdivision) per hectare: the density of streets.
+	UPROPERTY(BlueprintReadWrite, EditAnywhere, Category = "Street Network", meta = (PCG_Overridable, ClampMin = "0.1"))
+	double GeneratorDensity = 2.8;
+
+	// Smallest angle in degrees allowed between two streets that meet.
+	UPROPERTY(BlueprintReadWrite, EditAnywhere, Category = "Street Network", meta = (PCG_Overridable, ClampMin = "0", ClampMax = "85"))
+	double MinAngle = 40.0;
+
+	// Share of the lots built in the city center.
 	UPROPERTY(BlueprintReadWrite, EditAnywhere, Category = "City", meta = (PCG_Overridable, ClampMin = "0", ClampMax = "1"))
 	double BuildingDensity = 0.6;
 
+	// Building height in the city center, in cm.
 	UPROPERTY(BlueprintReadWrite, EditAnywhere, Category = "City", meta = (PCG_Overridable, ClampMin = "300"))
 	double BuildingHeight = 3000.0;
 
 	UPROPERTY(BlueprintReadWrite, EditAnywhere, Category = "City", meta = (PCG_Overridable, ClampMin = "0", ClampMax = "1"))
 	double BuildingVariation = 0.5;
+
+	// Radius of the center zone in cm, measured from the middle of the city.
+	UPROPERTY(BlueprintReadWrite, EditAnywhere, Category = "Zoning", meta = (PCG_Overridable, ClampMin = "0"))
+	double CenterRadius = 10000.0;
+
+	// Share of the lots built in the periphery.
+	UPROPERTY(BlueprintReadWrite, EditAnywhere, Category = "Zoning", meta = (PCG_Overridable, ClampMin = "0", ClampMax = "1"))
+	double PeripheryDensity = 0.3;
+
+	// Building height in the periphery, in cm.
+	UPROPERTY(BlueprintReadWrite, EditAnywhere, Category = "Zoning", meta = (PCG_Overridable, ClampMin = "300"))
+	double PeripheryHeight = 900.0;
+
+	// 0 = sharp edge between center and periphery, 1 = gradient across the whole half of the city.
+	UPROPERTY(BlueprintReadWrite, EditAnywhere, Category = "Zoning", meta = (PCG_Overridable, ClampMin = "0", ClampMax = "1"))
+	double ZoneTransition = 0.5;
 
 	// Share of blocks that become parks instead of being built.
 	UPROPERTY(BlueprintReadWrite, EditAnywhere, Category = "Parks", meta = (PCG_Overridable, ClampMin = "0", ClampMax = "1"))
@@ -143,14 +178,24 @@ public:
 	UPROPERTY(BlueprintReadWrite, EditAnywhere, Category = "Traffic Lights", meta = (PCG_Overridable))
 	double LightOffset = 2.0;
 
-	UPROPERTY(BlueprintReadWrite, EditAnywhere, Category = "Constants", meta = (PCG_Overridable, ClampMin = "1"))
+	// Carriageway width of avenues, in cm.
+	UPROPERTY(BlueprintReadWrite, EditAnywhere, Category = "Roads", meta = (PCG_Overridable, ClampMin = "100"))
+	double AvenueWidth = 1400.0;
+
+	// Carriageway width of secondary streets, in cm.
+	UPROPERTY(BlueprintReadWrite, EditAnywhere, Category = "Roads", meta = (PCG_Overridable, ClampMin = "100"))
 	double StreetWidth = 800.0;
 
-	UPROPERTY(BlueprintReadWrite, EditAnywhere, Category = "Constants", meta = (PCG_Overridable, ClampMin = "0"))
+	// Sidewalk width on every street, in cm.
+	UPROPERTY(BlueprintReadWrite, EditAnywhere, Category = "Roads", meta = (PCG_Overridable, ClampMin = "0"))
 	double SidewalkWidth = 300.0;
 
+	// Share of the streets that are avenues: the longest continuous streets of the network.
+	UPROPERTY(BlueprintReadWrite, EditAnywhere, Category = "Roads", meta = (PCG_Overridable, ClampMin = "0", ClampMax = "1"))
+	double AvenueRatio = 0.3;
+
 	UPROPERTY(BlueprintReadWrite, EditAnywhere, Category = "Constants", meta = (PCG_Overridable, ClampMin = "100"))
-	double LotSize = 2000.0;
+	double LotSize = 1200.0;
 
 	UPROPERTY(BlueprintReadWrite, EditAnywhere, Category = "Constants", meta = (PCG_Overridable, ClampMin = "100"))
 	double PropSpacing = 1200.0;
@@ -183,7 +228,7 @@ public:
 	// Runs the layer. Returns false if the inputs were invalid; errors are logged on the node.
 	virtual bool RunLayer(struct FPCGContext* Context, const FCityParams& Params) const PURE_VIRTUAL(UPCGCityLayerSettings::RunLayer, return false;);
 
-	// The grid depends on where the actor is, so it must not be served from the cache after the actor moves.
+	// The street network depends on where the actor is, so it must not be served from the cache after the actor moves.
 	virtual bool DependsOnActorTransform() const { return false; }
 
 protected:
@@ -196,38 +241,19 @@ protected:
 };
 
 UCLASS(BlueprintType, ClassGroup = (Procedural))
-class MARKELNUNEZTOOL_API UPCGCityGridSettings : public UPCGCityLayerSettings
+class MARKELNUNEZTOOL_API UPCGCityNetworkSettings : public UPCGCityLayerSettings
 {
 	GENERATED_BODY()
 
 public:
 #if WITH_EDITOR
-	virtual FName GetDefaultNodeName() const override { return TEXT("CityGrid"); }
-	virtual FText GetDefaultNodeTitle() const override { return NSLOCTEXT("PCGCity", "GridTitle", "City Grid"); }
-	virtual FText GetNodeTooltipText() const override { return NSLOCTEXT("PCGCity", "GridTooltip", "Step 03: a grid of crossings centered on the actor, with Col and Row."); }
+	virtual FName GetDefaultNodeName() const override { return TEXT("CityStreetNetwork"); }
+	virtual FText GetDefaultNodeTitle() const override { return NSLOCTEXT("PCGCity", "NetworkTitle", "City Street Network"); }
+	virtual FText GetNodeTooltipText() const override { return NSLOCTEXT("PCGCity", "NetworkTooltip", "Steps 03-04: the street network (Voronoi or subdivision), centered on the actor. Crossings are the intersections; Streets the segments between them, with Major and Stroke."); }
 #endif
 
 	virtual bool RunLayer(FPCGContext* Context, const FCityParams& Params) const override;
 	virtual bool DependsOnActorTransform() const override { return true; }
-
-protected:
-	virtual TArray<FName> GetInputLabels() const override;
-	virtual TArray<FName> GetOutputLabels() const override;
-};
-
-UCLASS(BlueprintType, ClassGroup = (Procedural))
-class MARKELNUNEZTOOL_API UPCGCityStreetsSettings : public UPCGCityLayerSettings
-{
-	GENERATED_BODY()
-
-public:
-#if WITH_EDITOR
-	virtual FName GetDefaultNodeName() const override { return TEXT("CityStreets"); }
-	virtual FText GetDefaultNodeTitle() const override { return NSLOCTEXT("PCGCity", "StreetsTitle", "City Streets"); }
-	virtual FText GetNodeTooltipText() const override { return NSLOCTEXT("PCGCity", "StreetsTooltip", "Step 04: one street segment between neighbouring crossings."); }
-#endif
-
-	virtual bool RunLayer(FPCGContext* Context, const FCityParams& Params) const override;
 
 protected:
 	virtual TArray<FName> GetInputLabels() const override;
@@ -243,7 +269,7 @@ public:
 #if WITH_EDITOR
 	virtual FName GetDefaultNodeName() const override { return TEXT("CityBlocks"); }
 	virtual FText GetDefaultNodeTitle() const override { return NSLOCTEXT("PCGCity", "BlocksTitle", "City Blocks"); }
-	virtual FText GetNodeTooltipText() const override { return NSLOCTEXT("PCGCity", "BlocksTooltip", "Step 05: a raised sidewalk block between the streets, with BlockID."); }
+	virtual FText GetNodeTooltipText() const override { return NSLOCTEXT("PCGCity", "BlocksTooltip", "Step 05: the blocks are the areas the streets enclose: one point per block (BlockID) and BlockTiles, the wedges that fill each raised sidewalk."); }
 #endif
 
 	virtual bool RunLayer(FPCGContext* Context, const FCityParams& Params) const override;
@@ -262,7 +288,7 @@ public:
 #if WITH_EDITOR
 	virtual FName GetDefaultNodeName() const override { return TEXT("CityLots"); }
 	virtual FText GetDefaultNodeTitle() const override { return NSLOCTEXT("PCGCity", "LotsTitle", "City Lots"); }
-	virtual FText GetNodeTooltipText() const override { return NSLOCTEXT("PCGCity", "LotsTooltip", "Step 06: a grid of lots inside each block, with Frontage on the street side."); }
+	virtual FText GetNodeTooltipText() const override { return NSLOCTEXT("PCGCity", "LotsTooltip", "Step 06: lots along every side of each block, facing that street."); }
 #endif
 
 	virtual bool RunLayer(FPCGContext* Context, const FCityParams& Params) const override;
@@ -281,7 +307,7 @@ public:
 #if WITH_EDITOR
 	virtual FName GetDefaultNodeName() const override { return TEXT("CityDensity"); }
 	virtual FText GetDefaultNodeTitle() const override { return NSLOCTEXT("PCGCity", "DensityTitle", "City Density"); }
-	virtual FText GetNodeTooltipText() const override { return NSLOCTEXT("PCGCity", "DensityTooltip", "Step 07: keeps the frontage lots whose seeded value is below BuildingDensity."); }
+	virtual FText GetNodeTooltipText() const override { return NSLOCTEXT("PCGCity", "DensityTooltip", "Step 07: keeps the lots whose seeded value is below BuildingDensity."); }
 #endif
 
 	virtual bool RunLayer(FPCGContext* Context, const FCityParams& Params) const override;
@@ -300,7 +326,7 @@ public:
 #if WITH_EDITOR
 	virtual FName GetDefaultNodeName() const override { return TEXT("CityBuildings"); }
 	virtual FText GetDefaultNodeTitle() const override { return NSLOCTEXT("PCGCity", "BuildingsTitle", "City Buildings"); }
-	virtual FText GetNodeTooltipText() const override { return NSLOCTEXT("PCGCity", "BuildingsTooltip", "Step 08: one building per lot with seeded height, size and position, facing the street."); }
+	virtual FText GetNodeTooltipText() const override { return NSLOCTEXT("PCGCity", "BuildingsTooltip", "Step 08: one building per lot with seeded height, size and position, turned like its lot to face the street."); }
 #endif
 
 	virtual bool RunLayer(FPCGContext* Context, const FCityParams& Params) const override;
@@ -319,7 +345,7 @@ public:
 #if WITH_EDITOR
 	virtual FName GetDefaultNodeName() const override { return TEXT("CityProps"); }
 	virtual FText GetDefaultNodeTitle() const override { return NSLOCTEXT("PCGCity", "PropsTitle", "City Props"); }
-	virtual FText GetNodeTooltipText() const override { return NSLOCTEXT("PCGCity", "PropsTooltip", "Step 09: lamps and trees alternating along the sidewalks, away from crossings."); }
+	virtual FText GetNodeTooltipText() const override { return NSLOCTEXT("PCGCity", "PropsTooltip", "Step 09: lamps and trees alternating along the middle of every sidewalk, away from the corners."); }
 #endif
 
 	virtual bool RunLayer(FPCGContext* Context, const FCityParams& Params) const override;
@@ -395,7 +421,7 @@ public:
 #if WITH_EDITOR
 	virtual FName GetDefaultNodeName() const override { return TEXT("CityCrosswalks"); }
 	virtual FText GetDefaultNodeTitle() const override { return NSLOCTEXT("PCGCity", "CrosswalksTitle", "City Crosswalks"); }
-	virtual FText GetNodeTooltipText() const override { return NSLOCTEXT("PCGCity", "CrosswalksTooltip", "Parking: a crosswalk zone and its zebra stripes at each end of every street."); }
+	virtual FText GetNodeTooltipText() const override { return NSLOCTEXT("PCGCity", "CrosswalksTooltip", "Road markings: a crosswalk zone and its zebra stripes at each end of every street, and lane markings (dashed center line on streets, double line and lane lines on avenues)."); }
 #endif
 
 	virtual bool RunLayer(FPCGContext* Context, const FCityParams& Params) const override;

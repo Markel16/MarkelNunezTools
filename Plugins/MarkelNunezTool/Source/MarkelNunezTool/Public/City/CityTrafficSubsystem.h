@@ -19,7 +19,7 @@ public:
 	void RemoveLight(ACityTrafficLight* Light);
 
 	// Moves every crossing to WorldTime and gives each light the state of its group.
-	// Returns how many crossings have lights of both groups showing green or amber at once. It must always be 0.
+	// Returns how many crossings have lights of two or more groups showing green or amber at once. It must always be 0.
 	int32 Update(double WorldTime);
 
 	int32 GetNumIntersections() const { return Intersections.Num(); }

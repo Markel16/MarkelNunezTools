@@ -20,6 +20,7 @@
 #include "MeshSelectors/PCGMeshSelectorWeighted.h"
 #include "Metadata/PCGObjectPropertyOverride.h"
 #include "Misc/PackageName.h"
+#include "ObjectTools.h"
 #include "PCGComponent.h"
 #include "PCGGraph.h"
 #include "PCGInputOutputSettings.h"
@@ -29,6 +30,7 @@
 #include "PCGVolume.h"
 #include "ScopedTransaction.h"
 #include "StructUtils/PropertyBag.h"
+#include "StaticMeshAttributes.h"
 
 namespace CityTool
 {
@@ -52,29 +54,46 @@ namespace CityTool
 	constexpr double VolumeBrushSize = 200.0;
 	constexpr double MetersToCm = 100.0;
 
-	// The six values the tool sends, as Graph Parameters of PCG_City (cm).
+	// The values the tool sends, as Graph Parameters of PCG_City (cm, seconds, degrees).
+	enum class EGraphParameterType : uint8
+	{
+		Double,
+		Bool,
+		StreetLayout,
+	};
 	struct FGraphParameter
 	{
 		FName Name;
 		double Default;
-		bool bIsBool = false;
+		EGraphParameterType Type = EGraphParameterType::Double;
 	};
 	const FGraphParameter GraphParameters[] = {
+		{ TEXT("StreetLayout"), 0.0, EGraphParameterType::StreetLayout },
+		{ TEXT("Irregularity"), 0.7 },
+		{ TEXT("GeneratorDensity"), 2.8 },
+		{ TEXT("MinAngle"), 40.0 },
+		{ TEXT("AvenueWidth"), 1400.0 },
+		{ TEXT("StreetWidth"), 800.0 },
+		{ TEXT("SidewalkWidth"), 300.0 },
+		{ TEXT("AvenueRatio"), 0.3 },
 		{ TEXT("CitySize"), 40000.0 },
-		{ TEXT("BlockSize"), 6000.0 },
 		{ TEXT("BuildingDensity"), 0.6 },
 		{ TEXT("BuildingHeight"), 3000.0 },
 		{ TEXT("BuildingVariation"), 0.5 },
+		{ TEXT("CenterRadius"), 10000.0 },
+		{ TEXT("PeripheryDensity"), 0.3 },
+		{ TEXT("PeripheryHeight"), 900.0 },
+		{ TEXT("ZoneTransition"), 0.5 },
 		{ TEXT("ParkRatio"), 0.15 },
 		{ TEXT("ParkTreeDensity"), 0.6 },
 		{ TEXT("VegetationScaleVariation"), 0.4 },
 		{ TEXT("ParkingOccupancy"), 0.7 },
 		{ TEXT("ParkingClearance"), 500.0 },
 		{ TEXT("CarVariation"), 0.7 },
-		{ TEXT("StopSigns"), 1.0, true },
-		{ TEXT("YieldSigns"), 1.0, true },
-		{ TEXT("DirectionSigns"), 1.0, true },
-		{ TEXT("SpeedLimitSigns"), 1.0, true },
+		{ TEXT("StopSigns"), 1.0, EGraphParameterType::Bool },
+		{ TEXT("YieldSigns"), 1.0, EGraphParameterType::Bool },
+		{ TEXT("DirectionSigns"), 1.0, EGraphParameterType::Bool },
+		{ TEXT("SpeedLimitSigns"), 1.0, EGraphParameterType::Bool },
 		{ TEXT("SignDistance"), 400.0 },
 		{ TEXT("SignSpacing"), 3000.0 },
 		{ TEXT("TrafficLightRatio"), 0.3 },
@@ -238,10 +257,10 @@ namespace CityTool
 
 		// Skip the execution dependency pin every node has; only the city data pins go through the subgraph.
 		const TSet<FName> CityLabels = {
-			PCGCityPins::Params, PCGCityPins::Crossings, PCGCityPins::Streets, PCGCityPins::Blocks, PCGCityPins::Lots,
+			PCGCityPins::Params, PCGCityPins::Crossings, PCGCityPins::Streets, PCGCityPins::Blocks, PCGCityPins::BlockTiles, PCGCityPins::Lots,
 			PCGCityPins::Built, PCGCityPins::Buildings, PCGCityPins::Lamps, PCGCityPins::Trees, PCGCityPins::Buildable,
 			PCGCityPins::Parks, PCGCityPins::Lawns, PCGCityPins::ParkTrees, PCGCityPins::ParkBushes,
-			PCGCityPins::Crosswalks, PCGCityPins::CrosswalkStripes, PCGCityPins::Entrances, PCGCityPins::Cars, PCGCityPins::Signs,
+			PCGCityPins::Crosswalks, PCGCityPins::CrosswalkStripes, PCGCityPins::LaneMarkings, PCGCityPins::Entrances, PCGCityPins::Cars, PCGCityPins::Signs,
 			PCGCityPins::TrafficLights };
 
 		TArray<FName> InputLabels;
@@ -340,7 +359,7 @@ namespace CityTool
 		Settings->TagsToAddOnActors = { CityGeneratedTag };
 		Settings->SetTemplateActorClass(ACityTrafficLight::StaticClass());
 		Settings->SpawnedActorPropertyOverrideDescriptions.Reset();
-		for (const TCHAR* Name : { TEXT("IntersectionCenter"), TEXT("Group"), TEXT("CycleOffset"), TEXT("GreenTime"), TEXT("AmberTime"), TEXT("RedTime") })
+		for (const TCHAR* Name : { TEXT("IntersectionCenter"), TEXT("Group"), TEXT("GroupCount"), TEXT("CycleOffset"), TEXT("GreenTime"), TEXT("AmberTime"), TEXT("RedTime") })
 		{
 			FPCGAttributePropertyInputSelector Source;
 			Source.SetAttributeName(Name);
@@ -350,9 +369,75 @@ namespace CityTool
 		return Node;
 	}
 
+	// The mesh that fills block polygons: a right-triangle prism with its legs along +X and +Y (100 units each)
+	// and Z from -50 to 50, like the engine's basic shapes. Any triangle is two of these, scaled and turned.
+	// Every face is written twice with opposite windings, so it shows whatever the winding convention is.
+	UStaticMesh* BuildWedgeMesh(TArray<UPackage*>& OutPackages)
+	{
+		UMaterialInterface* BaseMaterial = LoadObject<UMaterialInterface>(nullptr, BaseMaterialPath);
+		UStaticMesh* Mesh = LoadOrCreateCityAsset<UStaticMesh>(PCGCityAssets::WedgeMeshName, OutPackages);
+
+		FMeshDescription Description;
+		FStaticMeshAttributes Attributes(Description);
+		Attributes.Register();
+		TVertexAttributesRef<FVector3f> Positions = Attributes.GetVertexPositions();
+		TVertexInstanceAttributesRef<FVector3f> Normals = Attributes.GetVertexInstanceNormals();
+		TVertexInstanceAttributesRef<FVector3f> Tangents = Attributes.GetVertexInstanceTangents();
+		TVertexInstanceAttributesRef<float> BinormalSigns = Attributes.GetVertexInstanceBinormalSigns();
+		TVertexInstanceAttributesRef<FVector2f> UVs = Attributes.GetVertexInstanceUVs();
+		const FPolygonGroupID Group = Description.CreatePolygonGroup();
+		Attributes.GetPolygonGroupMaterialSlotNames()[Group] = TEXT("Material");
+
+		const auto AddFace = [&](TConstArrayView<FVector3f> Corners, const FVector3f& Normal)
+		{
+			const FVector3f Tangent = FMath::Abs(Normal.Z) > 0.5f ? FVector3f(1.0f, 0.0f, 0.0f) : FVector3f(0.0f, 0.0f, 1.0f);
+			for (const bool bReversed : { false, true })
+			{
+				TArray<FVertexInstanceID> Instances;
+				for (int32 Index = 0; Index < Corners.Num(); ++Index)
+				{
+					const FVector3f& Corner = Corners[bReversed ? Corners.Num() - 1 - Index : Index];
+					const FVertexID Vertex = Description.CreateVertex();
+					Positions[Vertex] = Corner;
+					const FVertexInstanceID Instance = Description.CreateVertexInstance(Vertex);
+					Normals[Instance] = Normal;
+					Tangents[Instance] = Tangent;
+					BinormalSigns[Instance] = 1.0f;
+					UVs[Instance] = FVector2f((Corner.X + Corner.Z) / 100.0f, (Corner.Y + Corner.Z) / 100.0f);
+					Instances.Add(Instance);
+				}
+				Description.CreatePolygon(Group, Instances);
+			}
+		};
+
+		const FVector3f B0(0.0f, 0.0f, -50.0f), B1(100.0f, 0.0f, -50.0f), B2(0.0f, 100.0f, -50.0f);
+		const FVector3f T0(0.0f, 0.0f, 50.0f), T1(100.0f, 0.0f, 50.0f), T2(0.0f, 100.0f, 50.0f);
+		AddFace({ T0, T1, T2 }, FVector3f(0.0f, 0.0f, 1.0f));
+		AddFace({ B0, B2, B1 }, FVector3f(0.0f, 0.0f, -1.0f));
+		AddFace({ B0, B1, T1, T0 }, FVector3f(0.0f, -1.0f, 0.0f));
+		AddFace({ B2, B0, T0, T2 }, FVector3f(-1.0f, 0.0f, 0.0f));
+		AddFace({ B1, B2, T2, T1 }, FVector3f(UE_INV_SQRT_2, UE_INV_SQRT_2, 0.0f));
+
+		Mesh->GetStaticMaterials().Reset();
+		Mesh->GetStaticMaterials().Add(FStaticMaterial(BaseMaterial, TEXT("Material"), TEXT("Material")));
+		Mesh->SetNumSourceModels(1);
+		FStaticMeshSourceModel& Source = Mesh->GetSourceModel(0);
+		Source.BuildSettings.bRecomputeNormals = false;
+		Source.BuildSettings.bRecomputeTangents = false;
+		Source.BuildSettings.bGenerateLightmapUVs = false;
+		*Mesh->CreateMeshDescription(0) = MoveTemp(Description);
+		Mesh->CommitMeshDescription(0);
+		Mesh->Build(/*bInSilent=*/true);
+		Mesh->PostEditChange();
+		return Mesh;
+	}
+
 	// Datos primero, mallas al final: the only subgraph that turns points into meshes.
 	UPCGGraph* BuildSpawnSubgraph(TArray<UPackage*>& OutPackages, bool& bInOutSucceeded)
 	{
+		BuildWedgeMesh(OutPackages);
+		const FString WedgeMeshPath = PCGCityAssets::GetMaterialPath(PCGCityAssets::WedgeMeshName).ToString();
+
 		UMaterialInterface* RoadMaterial = BuildMaterial(TEXT("MI_CityRoad"), FLinearColor(0.02f, 0.02f, 0.025f), OutPackages);
 		UMaterialInterface* SidewalkMaterial = BuildMaterial(TEXT("MI_CitySidewalk"), FLinearColor(0.35f, 0.35f, 0.33f), OutPackages);
 		UMaterialInterface* BuildingMaterial = BuildMaterial(TEXT("MI_CityBuilding"), FLinearColor(0.55f, 0.42f, 0.3f), OutPackages);
@@ -371,8 +456,8 @@ namespace CityTool
 		ClearGraph(Graph);
 
 		const TArray<FName> InputLabels = {
-			PCGCityPins::Streets, PCGCityPins::Crossings, PCGCityPins::Blocks, PCGCityPins::Buildings, PCGCityPins::Lamps, PCGCityPins::Trees,
-			PCGCityPins::Lawns, PCGCityPins::ParkTrees, PCGCityPins::ParkBushes, PCGCityPins::CrosswalkStripes, PCGCityPins::Entrances,
+			PCGCityPins::Streets, PCGCityPins::Crossings, PCGCityPins::BlockTiles, PCGCityPins::Buildings, PCGCityPins::Lamps, PCGCityPins::Trees,
+			PCGCityPins::Lawns, PCGCityPins::ParkTrees, PCGCityPins::ParkBushes, PCGCityPins::CrosswalkStripes, PCGCityPins::LaneMarkings, PCGCityPins::Entrances,
 			PCGCityPins::Cars, PCGCityPins::Signs, PCGCityPins::TrafficLights };
 		SetGraphPins(Graph->GetInputNode(), InputLabels);
 		SetGraphPins(Graph->GetOutputNode(), {});
@@ -383,18 +468,21 @@ namespace CityTool
 		UPCGNode* Input = Graph->GetInputNode();
 		const FName In = PCGPinConstants::DefaultInputLabel;
 
-		UPCGNode* Roads = AddMeshSpawner(Builder, CubeMeshPath, RoadMaterial, 200, -300);
-		Builder.Connect(Input, PCGCityPins::Streets, Roads, In);
-		Builder.Connect(Input, PCGCityPins::Crossings, Roads, In);
+		// Streets are boxes from one intersection to the next; the discs at the intersections round off the joints.
+		Builder.Connect(Input, PCGCityPins::Streets, AddMeshSpawner(Builder, CubeMeshPath, RoadMaterial, 200, -500), In);
+		Builder.Connect(Input, PCGCityPins::Crossings, AddMeshSpawner(Builder, CylinderMeshPath, RoadMaterial, 200, -300), In);
 
-		Builder.Connect(Input, PCGCityPins::Blocks, AddMeshSpawner(Builder, CubeMeshPath, SidewalkMaterial, 200, -100), In);
-		Builder.Connect(Input, PCGCityPins::Buildings, AddMeshSpawner(Builder, CubeMeshPath, BuildingMaterial, 200, 100), In);
+		// Block polygons (raised sidewalks) and park lawns are filled with wedges.
+		Builder.Connect(Input, PCGCityPins::BlockTiles, AddMeshSpawner(Builder, *WedgeMeshPath, SidewalkMaterial, 200, -100), In);
+		// Buildings name their material (one color per zone) in the Material attribute.
+		Builder.Connect(Input, PCGCityPins::Buildings, AddAttributeMeshSpawner(Builder, 200, 100), In);
 		Builder.Connect(Input, PCGCityPins::Lamps, AddMeshSpawner(Builder, CylinderMeshPath, LampMaterial, 200, 300), In);
 		Builder.Connect(Input, PCGCityPins::Trees, AddMeshSpawner(Builder, TreeMeshPath, nullptr, 200, 500), In);
-		Builder.Connect(Input, PCGCityPins::Lawns, AddMeshSpawner(Builder, CubeMeshPath, GrassMaterial, 200, 700), In);
+		Builder.Connect(Input, PCGCityPins::Lawns, AddMeshSpawner(Builder, *WedgeMeshPath, GrassMaterial, 200, 700), In);
 		Builder.Connect(Input, PCGCityPins::ParkTrees, AddMeshSpawner(Builder, ParkTreeMeshPaths, nullptr, 200, 900), In);
 		Builder.Connect(Input, PCGCityPins::ParkBushes, AddMeshSpawner(Builder, BushMeshPath, nullptr, 200, 1100), In);
 		Builder.Connect(Input, PCGCityPins::CrosswalkStripes, AddMeshSpawner(Builder, CubeMeshPath, CrosswalkMaterial, 200, 1300), In);
+		Builder.Connect(Input, PCGCityPins::LaneMarkings, AddMeshSpawner(Builder, CubeMeshPath, CrosswalkMaterial, 200, 2300), In);
 		Builder.Connect(Input, PCGCityPins::Entrances, AddMeshSpawner(Builder, CubeMeshPath, NoParkingMaterial, 200, 1500), In);
 		Builder.Connect(Input, PCGCityPins::Cars, AddAttributeMeshSpawner(Builder, 200, 1700), In);
 		Builder.Connect(Input, PCGCityPins::Signs, AddAttributeMeshSpawner(Builder, 200, 1900), In);
@@ -413,13 +501,37 @@ namespace CityTool
 
 	void AddMissingGraphParameters(UPCGGraph* Graph)
 	{
+		// Parameters of the grid city that no longer exist.
+		const FName Obsolete[] = { TEXT("BlockSize") };
+		Graph->UpdateUserParametersStruct([&Obsolete](FInstancedPropertyBag& Bag)
+		{
+			for (const FName Name : Obsolete)
+			{
+				if (Bag.FindPropertyDescByName(Name))
+				{
+					Bag.RemovePropertyByName(Name);
+				}
+			}
+		});
+
 		TArray<FPropertyBagPropertyDesc> Missing;
 		const FInstancedPropertyBag* Existing = Graph->GetUserParametersStruct();
 		for (const FGraphParameter& Parameter : GraphParameters)
 		{
 			if (!Existing || !Existing->FindPropertyDescByName(Parameter.Name))
 			{
-				Missing.Emplace(Parameter.Name, Parameter.bIsBool ? EPropertyBagPropertyType::Bool : EPropertyBagPropertyType::Double);
+				switch (Parameter.Type)
+				{
+				case EGraphParameterType::Bool:
+					Missing.Emplace(Parameter.Name, EPropertyBagPropertyType::Bool);
+					break;
+				case EGraphParameterType::StreetLayout:
+					Missing.Emplace(Parameter.Name, EPropertyBagPropertyType::Enum, StaticEnum<ECityStreetLayout>());
+					break;
+				default:
+					Missing.Emplace(Parameter.Name, EPropertyBagPropertyType::Double);
+					break;
+				}
 			}
 		}
 
@@ -428,13 +540,17 @@ namespace CityTool
 			Graph->AddUserParameters(Missing);
 			for (const FGraphParameter& Parameter : GraphParameters)
 			{
-				if (Parameter.bIsBool)
+				switch (Parameter.Type)
 				{
+				case EGraphParameterType::Bool:
 					UPCGGraphParametersHelpers::SetBoolParameter(Graph, Parameter.Name, Parameter.Default != 0.0);
-				}
-				else
-				{
+					break;
+				case EGraphParameterType::StreetLayout:
+					UPCGGraphParametersHelpers::SetEnumParameter(Graph, Parameter.Name, static_cast<uint8>(Parameter.Default), StaticEnum<ECityStreetLayout>());
+					break;
+				default:
 					UPCGGraphParametersHelpers::SetDoubleParameter(Graph, Parameter.Name, Parameter.Default);
+					break;
 				}
 			}
 		}
@@ -452,14 +568,25 @@ namespace CityTool
 		return nullptr;
 	}
 
-	FCityParams MakeParams(const double CitySizeMeters, const double BlockSizeMeters, const double BuildingDensity, const double BuildingHeightMeters, const double BuildingVariation, const double ParkRatio, const double ParkTreeDensity, const double VegetationScaleVariation, const double ParkingOccupancy, const double ParkingClearanceMeters, const double CarVariation, const bool bStopSigns, const bool bYieldSigns, const bool bDirectionSigns, const bool bSpeedLimitSigns, const double SignDistanceMeters, const double SignSpacingMeters, const double TrafficLightRatio, const double GreenSeconds, const double AmberSeconds, const double RedSeconds, const double LightOffsetSeconds)
+	FCityParams MakeParams(const double CitySizeMeters, const ECityStreetLayout StreetLayout, const double Irregularity, const double GeneratorDensity, const double MinAngleDegrees, const double AvenueWidthMeters, const double StreetWidthMeters, const double SidewalkWidthMeters, const double AvenueRatio, const double BuildingDensity, const double BuildingHeightMeters, const double BuildingVariation, const double CenterRadiusMeters, const double PeripheryDensity, const double PeripheryHeightMeters, const double ZoneTransition, const double ParkRatio, const double ParkTreeDensity, const double VegetationScaleVariation, const double ParkingOccupancy, const double ParkingClearanceMeters, const double CarVariation, const bool bStopSigns, const bool bYieldSigns, const bool bDirectionSigns, const bool bSpeedLimitSigns, const double SignDistanceMeters, const double SignSpacingMeters, const double TrafficLightRatio, const double GreenSeconds, const double AmberSeconds, const double RedSeconds, const double LightOffsetSeconds)
 	{
 		FCityParams Params;
 		Params.CitySize = CitySizeMeters * MetersToCm;
-		Params.BlockSize = BlockSizeMeters * MetersToCm;
+		Params.StreetLayout = StreetLayout;
+		Params.Irregularity = Irregularity;
+		Params.GeneratorDensity = GeneratorDensity;
+		Params.MinAngle = MinAngleDegrees;
+		Params.AvenueWidth = AvenueWidthMeters * MetersToCm;
+		Params.StreetWidth = StreetWidthMeters * MetersToCm;
+		Params.SidewalkWidth = SidewalkWidthMeters * MetersToCm;
+		Params.AvenueRatio = AvenueRatio;
 		Params.BuildingDensity = BuildingDensity;
 		Params.BuildingHeight = BuildingHeightMeters * MetersToCm;
 		Params.BuildingVariation = BuildingVariation;
+		Params.CenterRadius = CenterRadiusMeters * MetersToCm;
+		Params.PeripheryDensity = PeripheryDensity;
+		Params.PeripheryHeight = PeripheryHeightMeters * MetersToCm;
+		Params.ZoneTransition = ZoneTransition;
 		Params.ParkRatio = ParkRatio;
 		Params.ParkTreeDensity = ParkTreeDensity;
 		Params.VegetationScaleVariation = VegetationScaleVariation;
@@ -489,8 +616,7 @@ bool UCityToolLibrary::BuildCityGraphs()
 	TArray<UPackage*> Packages;
 	bool bSucceeded = true;
 
-	UPCGGraph* GridGraph = BuildLayerSubgraph<UPCGCityGridSettings>(TEXT("SG_CityGrid"), Packages, bSucceeded);
-	UPCGGraph* StreetsGraph = BuildLayerSubgraph<UPCGCityStreetsSettings>(TEXT("SG_CityStreets"), Packages, bSucceeded);
+	UPCGGraph* NetworkGraph = BuildLayerSubgraph<UPCGCityNetworkSettings>(TEXT("SG_CityNetwork"), Packages, bSucceeded);
 	UPCGGraph* BlocksGraph = BuildLayerSubgraph<UPCGCityBlocksSettings>(TEXT("SG_CityBlocks"), Packages, bSucceeded);
 	UPCGGraph* ParksGraph = BuildLayerSubgraph<UPCGCityParksSettings>(TEXT("SG_CityParks"), Packages, bSucceeded);
 	UPCGGraph* ParkVegetationGraph = BuildLayerSubgraph<UPCGCityParkVegetationSettings>(TEXT("SG_CityParkVegetation"), Packages, bSucceeded);
@@ -533,8 +659,7 @@ bool UCityToolLibrary::BuildCityGraphs()
 		ParameterY += 100;
 	}
 
-	UPCGNode* Grid = Builder.AddSubgraph(GridGraph, 100, -300);
-	UPCGNode* Streets = Builder.AddSubgraph(StreetsGraph, 500, -400);
+	UPCGNode* Network = Builder.AddSubgraph(NetworkGraph, 100, -300);
 	UPCGNode* Blocks = Builder.AddSubgraph(BlocksGraph, 500, -100);
 	UPCGNode* Parks = Builder.AddSubgraph(ParksGraph, 900, -100);
 	UPCGNode* ParkVegetation = Builder.AddSubgraph(ParkVegetationGraph, 1300, 550);
@@ -551,27 +676,32 @@ bool UCityToolLibrary::BuildCityGraphs()
 	UPCGNode* TrafficLights = Builder.AddSubgraph(TrafficLightsGraph, 3300, 800);
 	UPCGNode* Spawn = Builder.AddSubgraph(SpawnGraph, 3800, -200);
 
-	for (UPCGNode* Layer : { Grid, Streets, Blocks, Parks, ParkVegetation, Lots, Density, Buildings, Props, Overlaps, Crosswalks, Entrances, Parking, Signs, Intersections, TrafficLights })
+	for (UPCGNode* Layer : { Network, Blocks, Parks, ParkVegetation, Lots, Density, Buildings, Props, Overlaps, Crosswalks, Entrances, Parking, Signs, Intersections, TrafficLights })
 	{
 		Builder.Connect(Params, PCGCityPins::Params, Layer, PCGCityPins::Params);
 	}
 
-	for (UPCGNode* Consumer : { Streets, Blocks, Props, Overlaps, Parking, Intersections, Spawn })
+	// The street network is the base of everything: the layers that need the block polygons rebuild them from it,
+	// because blocks are the areas the streets enclose.
+	for (UPCGNode* Consumer : { Blocks, ParkVegetation, Lots, Props, Overlaps, Crosswalks, Entrances, Parking, Intersections, TrafficLights, Spawn })
 	{
-		Builder.Connect(Grid, PCGCityPins::Crossings, Consumer, PCGCityPins::Crossings);
+		Builder.Connect(Network, PCGCityPins::Streets, Consumer, PCGCityPins::Streets);
 	}
-	Builder.Connect(Streets, PCGCityPins::Streets, Overlaps, PCGCityPins::Streets);
-	Builder.Connect(Streets, PCGCityPins::Streets, Spawn, PCGCityPins::Streets);
+	for (UPCGNode* Consumer : { Blocks, ParkVegetation, Lots, Props, Overlaps, Crosswalks, Entrances, Parking, Intersections, Spawn })
+	{
+		Builder.Connect(Network, PCGCityPins::Crossings, Consumer, PCGCityPins::Crossings);
+	}
+	Builder.Connect(Network, PCGCityPins::Streets, Signs, PCGCityPins::Streets);
+
 	// Parks take some blocks out of the building pipeline; every block keeps its sidewalk and street props.
 	Builder.Connect(Blocks, PCGCityPins::Blocks, Parks, PCGCityPins::Blocks);
+	Builder.Connect(Blocks, PCGCityPins::BlockTiles, Spawn, PCGCityPins::BlockTiles);
 	Builder.Connect(Parks, PCGCityPins::Buildable, Lots, PCGCityPins::Blocks);
 	Builder.Connect(Parks, PCGCityPins::Parks, ParkVegetation, PCGCityPins::Parks);
 	for (const FName Label : { PCGCityPins::Lawns, PCGCityPins::ParkTrees, PCGCityPins::ParkBushes })
 	{
 		Builder.Connect(ParkVegetation, Label, Spawn, Label);
 	}
-	Builder.Connect(Blocks, PCGCityPins::Blocks, Props, PCGCityPins::Blocks);
-	Builder.Connect(Blocks, PCGCityPins::Blocks, Spawn, PCGCityPins::Blocks);
 	Builder.Connect(Lots, PCGCityPins::Lots, Density, PCGCityPins::Lots);
 	Builder.Connect(Density, PCGCityPins::Built, Buildings, PCGCityPins::Built);
 	Builder.Connect(Buildings, PCGCityPins::Buildings, Overlaps, PCGCityPins::Buildings);
@@ -583,20 +713,15 @@ bool UCityToolLibrary::BuildCityGraphs()
 	}
 
 	// Parked cars: crosswalks and entrances are the forbidden zones the parking layer avoids.
-	Builder.Connect(Streets, PCGCityPins::Streets, Crosswalks, PCGCityPins::Streets);
 	Builder.Connect(Overlaps, PCGCityPins::Buildings, Entrances, PCGCityPins::Buildings);
-	Builder.Connect(Blocks, PCGCityPins::Blocks, Entrances, PCGCityPins::Blocks);
-	Builder.Connect(Streets, PCGCityPins::Streets, Parking, PCGCityPins::Streets);
-	Builder.Connect(Blocks, PCGCityPins::Blocks, Parking, PCGCityPins::Blocks);
 	Builder.Connect(Crosswalks, PCGCityPins::Crosswalks, Parking, PCGCityPins::Crosswalks);
 	Builder.Connect(Entrances, PCGCityPins::Entrances, Parking, PCGCityPins::Entrances);
 	Builder.Connect(Crosswalks, PCGCityPins::CrosswalkStripes, Spawn, PCGCityPins::CrosswalkStripes);
+	Builder.Connect(Crosswalks, PCGCityPins::LaneMarkings, Spawn, PCGCityPins::LaneMarkings);
 	Builder.Connect(Entrances, PCGCityPins::Entrances, Spawn, PCGCityPins::Entrances);
 	Builder.Connect(Parking, PCGCityPins::Cars, Spawn, PCGCityPins::Cars);
 
 	// Traffic signs: on the sidewalks, clear of the final lamps and trees.
-	Builder.Connect(Streets, PCGCityPins::Streets, Signs, PCGCityPins::Streets);
-	Builder.Connect(Blocks, PCGCityPins::Blocks, Signs, PCGCityPins::Blocks);
 	Builder.Connect(Overlaps, PCGCityPins::Lamps, Signs, PCGCityPins::Lamps);
 	Builder.Connect(Overlaps, PCGCityPins::Trees, Signs, PCGCityPins::Trees);
 	Builder.Connect(Signs, PCGCityPins::Signs, Spawn, PCGCityPins::Signs);
@@ -605,11 +730,23 @@ bool UCityToolLibrary::BuildCityGraphs()
 	// so a crossing has either stop/yield signs or traffic lights, never both.
 	Builder.Connect(Intersections, PCGCityPins::Crossings, Signs, PCGCityPins::Crossings);
 	Builder.Connect(Intersections, PCGCityPins::Crossings, TrafficLights, PCGCityPins::Crossings);
-	Builder.Connect(Streets, PCGCityPins::Streets, TrafficLights, PCGCityPins::Streets);
-	Builder.Connect(Blocks, PCGCityPins::Blocks, TrafficLights, PCGCityPins::Blocks);
 	Builder.Connect(Overlaps, PCGCityPins::Lamps, TrafficLights, PCGCityPins::Lamps);
 	Builder.Connect(Overlaps, PCGCityPins::Trees, TrafficLights, PCGCityPins::Trees);
 	Builder.Connect(TrafficLights, PCGCityPins::TrafficLights, Spawn, PCGCityPins::TrafficLights);
+
+	// The grid city had its own grid and streets subgraphs; the street network replaces both.
+	TArray<UObject*> Obsolete;
+	for (const TCHAR* const OldName : { TEXT("SG_CityGrid"), TEXT("SG_CityStreets") })
+	{
+		if (UPCGGraph* OldGraph = LoadCityAsset<UPCGGraph>(OldName))
+		{
+			Obsolete.Add(OldGraph);
+		}
+	}
+	if (!Obsolete.IsEmpty())
+	{
+		ObjectTools::ForceDeleteObjects(Obsolete, /*ShowConfirmation=*/false);
+	}
 
 	bSucceeded &= Builder.Succeeded();
 	UEditorLoadingAndSavingUtils::SavePackages(Packages, /*bOnlyDirty=*/false);
@@ -620,10 +757,21 @@ bool UCityToolLibrary::BuildCityGraphs()
 
 bool UCityToolLibrary::GenerateCity(
 	const double CitySizeMeters,
-	const double BlockSizeMeters,
+	const ECityStreetLayout StreetLayout,
+	const double Irregularity,
+	const double GeneratorDensity,
+	const double MinAngleDegrees,
+	const double AvenueWidthMeters,
+	const double StreetWidthMeters,
+	const double SidewalkWidthMeters,
+	const double AvenueRatio,
 	const double BuildingDensity,
 	const double BuildingHeightMeters,
 	const double BuildingVariation,
+	const double CenterRadiusMeters,
+	const double PeripheryDensity,
+	const double PeripheryHeightMeters,
+	const double ZoneTransition,
 	const double ParkRatio,
 	const double ParkTreeDensity,
 	const double VegetationScaleVariation,
@@ -645,7 +793,7 @@ bool UCityToolLibrary::GenerateCity(
 {
 	using namespace CityTool;
 
-	const FCityParams Params = MakeParams(CitySizeMeters, BlockSizeMeters, BuildingDensity, BuildingHeightMeters, BuildingVariation, ParkRatio, ParkTreeDensity, VegetationScaleVariation, ParkingOccupancy, ParkingClearanceMeters, CarVariation, bStopSigns, bYieldSigns, bDirectionSigns, bSpeedLimitSigns, SignDistanceMeters, SignSpacingMeters, TrafficLightRatio, GreenSeconds, AmberSeconds, RedSeconds, LightOffsetSeconds);
+	const FCityParams Params = MakeParams(CitySizeMeters, StreetLayout, Irregularity, GeneratorDensity, MinAngleDegrees, AvenueWidthMeters, StreetWidthMeters, SidewalkWidthMeters, AvenueRatio, BuildingDensity, BuildingHeightMeters, BuildingVariation, CenterRadiusMeters, PeripheryDensity, PeripheryHeightMeters, ZoneTransition, ParkRatio, ParkTreeDensity, VegetationScaleVariation, ParkingOccupancy, ParkingClearanceMeters, CarVariation, bStopSigns, bYieldSigns, bDirectionSigns, bSpeedLimitSigns, SignDistanceMeters, SignSpacingMeters, TrafficLightRatio, GreenSeconds, AmberSeconds, RedSeconds, LightOffsetSeconds);
 	FString Error;
 	if (!Params.IsValid(&Error))
 	{
@@ -704,10 +852,21 @@ bool UCityToolLibrary::GenerateCity(
 
 	UPCGGraphInterface* GraphInstance = PCGComponent->GetGraphInstance();
 	UPCGGraphParametersHelpers::SetDoubleParameter(GraphInstance, TEXT("CitySize"), Params.CitySize);
-	UPCGGraphParametersHelpers::SetDoubleParameter(GraphInstance, TEXT("BlockSize"), Params.BlockSize);
+	UPCGGraphParametersHelpers::SetEnumParameter(GraphInstance, TEXT("StreetLayout"), static_cast<uint8>(Params.StreetLayout), StaticEnum<ECityStreetLayout>());
+	UPCGGraphParametersHelpers::SetDoubleParameter(GraphInstance, TEXT("Irregularity"), Params.Irregularity);
+	UPCGGraphParametersHelpers::SetDoubleParameter(GraphInstance, TEXT("GeneratorDensity"), Params.GeneratorDensity);
+	UPCGGraphParametersHelpers::SetDoubleParameter(GraphInstance, TEXT("MinAngle"), Params.MinAngle);
+	UPCGGraphParametersHelpers::SetDoubleParameter(GraphInstance, TEXT("AvenueWidth"), Params.AvenueWidth);
+	UPCGGraphParametersHelpers::SetDoubleParameter(GraphInstance, TEXT("StreetWidth"), Params.StreetWidth);
+	UPCGGraphParametersHelpers::SetDoubleParameter(GraphInstance, TEXT("SidewalkWidth"), Params.SidewalkWidth);
+	UPCGGraphParametersHelpers::SetDoubleParameter(GraphInstance, TEXT("AvenueRatio"), Params.AvenueRatio);
 	UPCGGraphParametersHelpers::SetDoubleParameter(GraphInstance, TEXT("BuildingDensity"), Params.BuildingDensity);
 	UPCGGraphParametersHelpers::SetDoubleParameter(GraphInstance, TEXT("BuildingHeight"), Params.BuildingHeight);
 	UPCGGraphParametersHelpers::SetDoubleParameter(GraphInstance, TEXT("BuildingVariation"), Params.BuildingVariation);
+	UPCGGraphParametersHelpers::SetDoubleParameter(GraphInstance, TEXT("CenterRadius"), Params.CenterRadius);
+	UPCGGraphParametersHelpers::SetDoubleParameter(GraphInstance, TEXT("PeripheryDensity"), Params.PeripheryDensity);
+	UPCGGraphParametersHelpers::SetDoubleParameter(GraphInstance, TEXT("PeripheryHeight"), Params.PeripheryHeight);
+	UPCGGraphParametersHelpers::SetDoubleParameter(GraphInstance, TEXT("ZoneTransition"), Params.ZoneTransition);
 	UPCGGraphParametersHelpers::SetDoubleParameter(GraphInstance, TEXT("ParkRatio"), Params.ParkRatio);
 	UPCGGraphParametersHelpers::SetDoubleParameter(GraphInstance, TEXT("ParkTreeDensity"), Params.ParkTreeDensity);
 	UPCGGraphParametersHelpers::SetDoubleParameter(GraphInstance, TEXT("VegetationScaleVariation"), Params.VegetationScaleVariation);
@@ -768,10 +927,21 @@ void UCityToolLibrary::CleanupCity()
 bool UCityToolLibrary::TestDeterminism(
 	FString& Report,
 	const double CitySizeMeters,
-	const double BlockSizeMeters,
+	const ECityStreetLayout StreetLayout,
+	const double Irregularity,
+	const double GeneratorDensity,
+	const double MinAngleDegrees,
+	const double AvenueWidthMeters,
+	const double StreetWidthMeters,
+	const double SidewalkWidthMeters,
+	const double AvenueRatio,
 	const double BuildingDensity,
 	const double BuildingHeightMeters,
 	const double BuildingVariation,
+	const double CenterRadiusMeters,
+	const double PeripheryDensity,
+	const double PeripheryHeightMeters,
+	const double ZoneTransition,
 	const double ParkRatio,
 	const double ParkTreeDensity,
 	const double VegetationScaleVariation,
@@ -790,7 +960,7 @@ bool UCityToolLibrary::TestDeterminism(
 	const double RedSeconds,
 	const double LightOffsetSeconds)
 {
-	const FCityParams Params = CityTool::MakeParams(CitySizeMeters, BlockSizeMeters, BuildingDensity, BuildingHeightMeters, BuildingVariation, ParkRatio, ParkTreeDensity, VegetationScaleVariation, ParkingOccupancy, ParkingClearanceMeters, CarVariation, bStopSigns, bYieldSigns, bDirectionSigns, bSpeedLimitSigns, SignDistanceMeters, SignSpacingMeters, TrafficLightRatio, GreenSeconds, AmberSeconds, RedSeconds, LightOffsetSeconds);
+	const FCityParams Params = CityTool::MakeParams(CitySizeMeters, StreetLayout, Irregularity, GeneratorDensity, MinAngleDegrees, AvenueWidthMeters, StreetWidthMeters, SidewalkWidthMeters, AvenueRatio, BuildingDensity, BuildingHeightMeters, BuildingVariation, CenterRadiusMeters, PeripheryDensity, PeripheryHeightMeters, ZoneTransition, ParkRatio, ParkTreeDensity, VegetationScaleVariation, ParkingOccupancy, ParkingClearanceMeters, CarVariation, bStopSigns, bYieldSigns, bDirectionSigns, bSpeedLimitSigns, SignDistanceMeters, SignSpacingMeters, TrafficLightRatio, GreenSeconds, AmberSeconds, RedSeconds, LightOffsetSeconds);
 	FString Error;
 	if (!Params.IsValid(&Error))
 	{
@@ -826,13 +996,15 @@ bool UCityToolLibrary::TestTrafficLights(FString& Report)
 	// The same network the game runs, fed with the lights the PCG graph spawned.
 	FCityTrafficNetwork Network;
 	TArray<ACityTrafficLight*> Lights;
-	TMap<FIntPoint, uint8> GroupsByCrossing;
+	TMap<FIntPoint, uint32> GroupsByCrossing;
+	TMap<FIntPoint, int32> GroupCountByCrossing;
 	double Cycle = 0.0;
 	for (TActorIterator<ACityTrafficLight> It(World); It; ++It)
 	{
 		Lights.Add(*It);
 		Network.AddLight(*It);
-		GroupsByCrossing.FindOrAdd(It->GetIntersectionKey()) |= 1 << FMath::Clamp(It->Group, 0, 1);
+		GroupsByCrossing.FindOrAdd(It->GetIntersectionKey()) |= 1u << FMath::Clamp(It->Group, 0, 31);
+		GroupCountByCrossing.Add(It->GetIntersectionKey(), FMath::Clamp(It->GroupCount, 2, 31));
 		Cycle = FMath::Max(Cycle, It->GetTiming().GetCycle());
 	}
 	if (Lights.IsEmpty())
@@ -862,17 +1034,18 @@ bool UCityToolLibrary::TestTrafficLights(FString& Report)
 
 	int32 NeverGreen = 0;
 	int32 SingleFlowCrossings = 0;
-	for (const TPair<FIntPoint, uint8>& Crossing : GroupsByCrossing)
+	for (const TPair<FIntPoint, uint32>& Crossing : GroupsByCrossing)
 	{
-		SingleFlowCrossings += Crossing.Value != 0b11 ? 1 : 0;
-		for (int32 Group = 0; Group < 2; ++Group)
+		const int32 Groups = GroupCountByCrossing.FindRef(Crossing.Key);
+		SingleFlowCrossings += Crossing.Value != (1u << Groups) - 1 ? 1 : 0;
+		for (int32 Group = 0; Group < Groups; ++Group)
 		{
-			NeverGreen += (Crossing.Value & (1 << Group)) && !GreenGroups.Contains(FIntVector(Crossing.Key.X, Crossing.Key.Y, Group)) ? 1 : 0;
+			NeverGreen += (Crossing.Value & (1u << Group)) && !GreenGroups.Contains(FIntVector(Crossing.Key.X, Crossing.Key.Y, Group)) ? 1 : 0;
 		}
 	}
 
 	const bool bPassed = ConflictSteps == 0 && NeverGreen == 0 && SingleFlowCrossings == 0;
-	Report = FString::Printf(TEXT("%d crossings with %d lights, %.1f s cycle simulated twice: %d moments with crossing flows both allowed (must be 0), %d light groups that never turned green, %d crossings with lights for only one flow."),
+	Report = FString::Printf(TEXT("%d crossings with %d lights, %.1f s cycle simulated twice: %d moments with crossing flows both allowed (must be 0), %d light groups that never turned green, %d crossings missing the lights of a flow."),
 		Network.GetNumIntersections(), Lights.Num(), Cycle, ConflictSteps, NeverGreen, SingleFlowCrossings);
 	UE_LOG(LogTemp, Display, TEXT("City traffic lights: %s %s"), bPassed ? TEXT("PASSED.") : TEXT("FAILED."), *Report);
 	return bPassed;

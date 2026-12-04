@@ -2,34 +2,28 @@
 
 #include "City/CityTraffic.h"
 
-namespace
-{
-	constexpr int32 PhaseCount = 6;
-}
-
 FCityTrafficTiming FCityTrafficTiming::MakeSafe() const
 {
 	FCityTrafficTiming Safe;
+	Safe.Groups = FMath::Max(Groups, 2);
 	Safe.Green = FMath::Max(Green, 1.0);
 	Safe.Amber = FMath::Max(Amber, 0.0);
-	Safe.Red = FMath::Max(Red, Safe.Green + Safe.Amber + 2.0 * MinAllRed);
+	Safe.Red = FMath::Max(Red, (Safe.Groups - 1) * (Safe.Green + Safe.Amber) + Safe.Groups * MinAllRed);
 	return Safe;
 }
 
 double FCityTrafficTiming::GetAllRed() const
 {
-	return (Red - Green - Amber) / 2.0;
+	return (Red - (Groups - 1) * (Green + Amber)) / Groups;
 }
 
-double FCityTrafficTiming::GetPhaseDuration(const ECityTrafficPhase Phase) const
+double FCityTrafficTiming::GetPhaseDuration(const int32 Phase) const
 {
-	switch (Phase)
+	switch (Phase % 3)
 	{
-	case ECityTrafficPhase::GreenX:
-	case ECityTrafficPhase::GreenY:
+	case 0:
 		return Green;
-	case ECityTrafficPhase::AmberX:
-	case ECityTrafficPhase::AmberY:
+	case 1:
 		return Amber;
 	default:
 		return GetAllRed();
@@ -41,7 +35,7 @@ double FCityTrafficTiming::GetCycle() const
 	return Green + Amber + Red;
 }
 
-ECityTrafficPhase CityTraffic::GetPhase(const FCityTrafficTiming& Timing, const double LocalTime)
+int32 CityTraffic::GetPhase(const FCityTrafficTiming& Timing, const double LocalTime)
 {
 	const FCityTrafficTiming Safe = Timing.MakeSafe();
 	const double Cycle = Safe.GetCycle();
@@ -51,9 +45,8 @@ ECityTrafficPhase CityTraffic::GetPhase(const FCityTrafficTiming& Timing, const 
 		TimeInCycle += Cycle;
 	}
 
-	for (int32 Index = 0; Index < PhaseCount; ++Index)
+	for (int32 Phase = 0; Phase < Safe.GetPhaseCount(); ++Phase)
 	{
-		const ECityTrafficPhase Phase = static_cast<ECityTrafficPhase>(Index);
 		const double Duration = Safe.GetPhaseDuration(Phase);
 		if (TimeInCycle < Duration)
 		{
@@ -61,21 +54,21 @@ ECityTrafficPhase CityTraffic::GetPhase(const FCityTrafficTiming& Timing, const 
 		}
 		TimeInCycle -= Duration;
 	}
-	return ECityTrafficPhase::AllRedAfterY;
+	return Safe.GetPhaseCount() - 1;
 }
 
-ECityLightState CityTraffic::GetLightState(const ECityTrafficPhase Phase, const int32 Group)
+ECityLightState CityTraffic::GetLightState(const int32 Phase, const int32 Group)
 {
-	switch (Phase)
+	if (Group < 0 || Phase / 3 != Group)
 	{
-	case ECityTrafficPhase::GreenX:
-		return Group == 0 ? ECityLightState::Green : ECityLightState::Red;
-	case ECityTrafficPhase::AmberX:
-		return Group == 0 ? ECityLightState::Amber : ECityLightState::Red;
-	case ECityTrafficPhase::GreenY:
-		return Group == 1 ? ECityLightState::Green : ECityLightState::Red;
-	case ECityTrafficPhase::AmberY:
-		return Group == 1 ? ECityLightState::Amber : ECityLightState::Red;
+		return ECityLightState::Red;
+	}
+	switch (Phase % 3)
+	{
+	case 0:
+		return ECityLightState::Green;
+	case 1:
+		return ECityLightState::Amber;
 	default:
 		return ECityLightState::Red;
 	}
@@ -89,7 +82,7 @@ FCityIntersectionController::FCityIntersectionController(const FCityTrafficTimin
 
 bool FCityIntersectionController::Update(const double WorldTime)
 {
-	const ECityTrafficPhase NewPhase = CityTraffic::GetPhase(Timing, WorldTime - Offset);
+	const int32 NewPhase = CityTraffic::GetPhase(Timing, WorldTime - Offset);
 	const bool bChanged = !bStarted || NewPhase != Phase;
 	Phase = NewPhase;
 	bStarted = true;

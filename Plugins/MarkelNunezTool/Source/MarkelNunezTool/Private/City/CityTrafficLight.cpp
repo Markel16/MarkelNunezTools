@@ -74,6 +74,7 @@ FCityTrafficTiming ACityTrafficLight::GetTiming() const
 	Timing.Green = GreenTime;
 	Timing.Amber = AmberTime;
 	Timing.Red = RedTime;
+	Timing.Groups = GroupCount;
 	return Timing.MakeSafe();
 }
 

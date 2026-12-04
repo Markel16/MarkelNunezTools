@@ -6,6 +6,7 @@
 #include "Widgets/Docking/SDockTab.h"
 #include "Widgets/Input/SButton.h"
 #include "Widgets/Input/SCheckBox.h"
+#include "Widgets/Input/SSegmentedControl.h"
 #include "Widgets/Input/SSpinBox.h"
 #include "Widgets/Layout/SScrollBox.h"
 #include "Widgets/SBoxPanel.h"
@@ -66,7 +67,7 @@ TSharedRef<SDockTab> FMarkelNunezToolEditorModule::OnSpawnCityTab(const FSpawnTa
 
 	const auto Generate = [this]()
 	{
-		const bool bGenerated = UCityToolLibrary::GenerateCity(CitySizeMeters, BlockSizeMeters, BuildingDensity, BuildingHeightMeters, BuildingVariation, ParkRatio, ParkTreeDensity, VegetationScaleVariation, ParkingOccupancy, ParkingClearanceMeters, CarVariation, bStopSigns, bYieldSigns, bDirectionSigns, bSpeedLimitSigns, SignDistanceMeters, SignSpacingMeters, TrafficLightRatio, GreenSeconds, AmberSeconds, RedSeconds, LightOffsetSeconds, CitySeed);
+		const bool bGenerated = UCityToolLibrary::GenerateCity(CitySizeMeters, StreetLayout, Irregularity, GeneratorDensity, MinAngleDegrees, AvenueWidthMeters, StreetWidthMeters, SidewalkWidthMeters, AvenueRatio, BuildingDensity, BuildingHeightMeters, BuildingVariation, CenterRadiusMeters, PeripheryDensity, PeripheryHeightMeters, ZoneTransition, ParkRatio, ParkTreeDensity, VegetationScaleVariation, ParkingOccupancy, ParkingClearanceMeters, CarVariation, bStopSigns, bYieldSigns, bDirectionSigns, bSpeedLimitSigns, SignDistanceMeters, SignSpacingMeters, TrafficLightRatio, GreenSeconds, AmberSeconds, RedSeconds, LightOffsetSeconds, CitySeed);
 		CityStatus = bGenerated
 			? FText::Format(NSLOCTEXT("MarkelNunezTool", "CityGenerated", "Generated with seed {0}."), FText::AsNumber(CitySeed))
 			: NSLOCTEXT("MarkelNunezTool", "CityGenerateFailed", "Generation failed, see the Output Log (LogTemp / LogPCG).");
@@ -85,19 +86,79 @@ TSharedRef<SDockTab> FMarkelNunezToolEditorModule::OnSpawnCityTab(const FSpawnTa
 				]
 				+ SVerticalBox::Slot().AutoHeight().Padding(4.0f)
 				[
-					MakeRow(NSLOCTEXT("MarkelNunezTool", "BlockSizeLabel", "Block size (m)"), BlockSizeMeters, 15.0, 300.0)
+					SNew(SHorizontalBox)
+					+ SHorizontalBox::Slot()
+					.FillWidth(0.45f)
+					.VAlign(VAlign_Center)
+					.Padding(0.0f, 0.0f, 8.0f, 0.0f)
+					[
+						SNew(STextBlock).Text(NSLOCTEXT("MarkelNunezTool", "StreetLayoutLabel", "Street layout"))
+					]
+					+ SHorizontalBox::Slot()
+					.FillWidth(0.55f)
+					[
+						SNew(SSegmentedControl<ECityStreetLayout>)
+						.Value_Lambda([this]() { return StreetLayout; })
+						.OnValueChanged_Lambda([this](const ECityStreetLayout NewLayout) { StreetLayout = NewLayout; })
+						+ SSegmentedControl<ECityStreetLayout>::Slot(ECityStreetLayout::Voronoi).Text(NSLOCTEXT("MarkelNunezTool", "VoronoiLabel", "Voronoi"))
+						+ SSegmentedControl<ECityStreetLayout>::Slot(ECityStreetLayout::Subdivision).Text(NSLOCTEXT("MarkelNunezTool", "SubdivisionLabel", "Subdivision"))
+					]
 				]
 				+ SVerticalBox::Slot().AutoHeight().Padding(4.0f)
 				[
-					MakeRow(NSLOCTEXT("MarkelNunezTool", "BuildingDensityLabel", "Building density (0-1)"), BuildingDensity, 0.0, 1.0)
+					MakeRow(NSLOCTEXT("MarkelNunezTool", "IrregularityLabel", "Irregularity (0 = regular, 1 = irregular)"), Irregularity, 0.0, 1.0)
 				]
 				+ SVerticalBox::Slot().AutoHeight().Padding(4.0f)
 				[
-					MakeRow(NSLOCTEXT("MarkelNunezTool", "BuildingHeightLabel", "Building height (m)"), BuildingHeightMeters, 3.0, 300.0)
+					MakeRow(NSLOCTEXT("MarkelNunezTool", "GeneratorDensityLabel", "Street density (generator points per ha)"), GeneratorDensity, 0.5, 11.0)
+				]
+				+ SVerticalBox::Slot().AutoHeight().Padding(4.0f)
+				[
+					MakeRow(NSLOCTEXT("MarkelNunezTool", "MinAngleLabel", "Minimum intersection angle (degrees)"), MinAngleDegrees, 0.0, 85.0)
+				]
+				+ SVerticalBox::Slot().AutoHeight().Padding(4.0f)
+				[
+					MakeRow(NSLOCTEXT("MarkelNunezTool", "AvenueWidthLabel", "Avenue carriageway width (m)"), AvenueWidthMeters, 4.0, 40.0)
+				]
+				+ SVerticalBox::Slot().AutoHeight().Padding(4.0f)
+				[
+					MakeRow(NSLOCTEXT("MarkelNunezTool", "StreetWidthLabel", "Secondary street width (m)"), StreetWidthMeters, 4.0, 40.0)
+				]
+				+ SVerticalBox::Slot().AutoHeight().Padding(4.0f)
+				[
+					MakeRow(NSLOCTEXT("MarkelNunezTool", "SidewalkWidthLabel", "Sidewalk width (m)"), SidewalkWidthMeters, 1.0, 10.0)
+				]
+				+ SVerticalBox::Slot().AutoHeight().Padding(4.0f)
+				[
+					MakeRow(NSLOCTEXT("MarkelNunezTool", "AvenueRatioLabel", "Avenues vs secondary streets (0-1)"), AvenueRatio, 0.0, 1.0)
+				]
+				+ SVerticalBox::Slot().AutoHeight().Padding(4.0f)
+				[
+					MakeRow(NSLOCTEXT("MarkelNunezTool", "BuildingDensityLabel", "Center building density (0-1)"), BuildingDensity, 0.0, 1.0)
+				]
+				+ SVerticalBox::Slot().AutoHeight().Padding(4.0f)
+				[
+					MakeRow(NSLOCTEXT("MarkelNunezTool", "BuildingHeightLabel", "Center building height (m)"), BuildingHeightMeters, 3.0, 300.0)
 				]
 				+ SVerticalBox::Slot().AutoHeight().Padding(4.0f)
 				[
 					MakeRow(NSLOCTEXT("MarkelNunezTool", "BuildingVariationLabel", "Building variation (0-1)"), BuildingVariation, 0.0, 1.0)
+				]
+				+ SVerticalBox::Slot().AutoHeight().Padding(4.0f)
+				[
+					MakeRow(NSLOCTEXT("MarkelNunezTool", "CenterRadiusLabel", "Center zone radius (m)"), CenterRadiusMeters, 0.0, 1500.0)
+				]
+				+ SVerticalBox::Slot().AutoHeight().Padding(4.0f)
+				[
+					MakeRow(NSLOCTEXT("MarkelNunezTool", "PeripheryDensityLabel", "Periphery building density (0-1)"), PeripheryDensity, 0.0, 1.0)
+				]
+				+ SVerticalBox::Slot().AutoHeight().Padding(4.0f)
+				[
+					MakeRow(NSLOCTEXT("MarkelNunezTool", "PeripheryHeightLabel", "Periphery building height (m)"), PeripheryHeightMeters, 3.0, 300.0)
+				]
+				+ SVerticalBox::Slot().AutoHeight().Padding(4.0f)
+				[
+					MakeRow(NSLOCTEXT("MarkelNunezTool", "ZoneTransitionLabel", "Zone transition (0 = sharp, 1 = gradual)"), ZoneTransition, 0.0, 1.0)
 				]
 				+ SVerticalBox::Slot().AutoHeight().Padding(4.0f)
 				[
@@ -192,7 +253,7 @@ TSharedRef<SDockTab> FMarkelNunezToolEditorModule::OnSpawnCityTab(const FSpawnTa
 					MakeButton(NSLOCTEXT("MarkelNunezTool", "TestDeterminismButton", "Test determinism"), [this]()
 					{
 						FString Report;
-						const bool bPassed = UCityToolLibrary::TestDeterminism(Report, CitySizeMeters, BlockSizeMeters, BuildingDensity, BuildingHeightMeters, BuildingVariation, ParkRatio, ParkTreeDensity, VegetationScaleVariation, ParkingOccupancy, ParkingClearanceMeters, CarVariation, bStopSigns, bYieldSigns, bDirectionSigns, bSpeedLimitSigns, SignDistanceMeters, SignSpacingMeters, TrafficLightRatio, GreenSeconds, AmberSeconds, RedSeconds, LightOffsetSeconds);
+						const bool bPassed = UCityToolLibrary::TestDeterminism(Report, CitySizeMeters, StreetLayout, Irregularity, GeneratorDensity, MinAngleDegrees, AvenueWidthMeters, StreetWidthMeters, SidewalkWidthMeters, AvenueRatio, BuildingDensity, BuildingHeightMeters, BuildingVariation, CenterRadiusMeters, PeripheryDensity, PeripheryHeightMeters, ZoneTransition, ParkRatio, ParkTreeDensity, VegetationScaleVariation, ParkingOccupancy, ParkingClearanceMeters, CarVariation, bStopSigns, bYieldSigns, bDirectionSigns, bSpeedLimitSigns, SignDistanceMeters, SignSpacingMeters, TrafficLightRatio, GreenSeconds, AmberSeconds, RedSeconds, LightOffsetSeconds);
 						CityStatus = FText::FromString(FString::Printf(TEXT("%s %s"), bPassed ? TEXT("PASSED.") : TEXT("FAILED."), *Report));
 					})
 				]

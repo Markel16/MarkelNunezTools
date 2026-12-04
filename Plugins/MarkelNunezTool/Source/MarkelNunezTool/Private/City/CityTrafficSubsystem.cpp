@@ -48,7 +48,7 @@ int32 FCityTrafficNetwork::Update(const double WorldTime)
 		Intersection.Controller.Update(WorldTime);
 
 		// Check what the lights actually show, not only what the controller decided.
-		bool bGroupMoving[2] = { false, false };
+		TSet<int32> MovingGroups;
 		for (const TWeakObjectPtr<ACityTrafficLight>& WeakLight : Intersection.Lights)
 		{
 			ACityTrafficLight* Light = WeakLight.Get();
@@ -58,12 +58,12 @@ int32 FCityTrafficNetwork::Update(const double WorldTime)
 			}
 
 			Light->SetLightState(Intersection.Controller.GetLightState(Light->Group));
-			if (Light->GetLightState() != ECityLightState::Red && (Light->Group == 0 || Light->Group == 1))
+			if (Light->GetLightState() != ECityLightState::Red)
 			{
-				bGroupMoving[Light->Group] = true;
+				MovingGroups.Add(Light->Group);
 			}
 		}
-		Conflicts += (bGroupMoving[0] && bGroupMoving[1]) ? 1 : 0;
+		Conflicts += MovingGroups.Num() > 1 ? 1 : 0;
 	}
 	return Conflicts;
 }

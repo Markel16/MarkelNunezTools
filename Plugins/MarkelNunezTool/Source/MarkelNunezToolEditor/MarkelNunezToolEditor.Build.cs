@@ -16,10 +16,12 @@ public class MarkelNunezToolEditor : ModuleRules
 				"CoreUObject",
 				"Engine",
 				"MarkelNunezTool",
+				"MeshDescription",
 				"PCG",
 				"PropertyEditor",
 				"Slate",
 				"SlateCore",
+				"StaticMeshDescription",
 				"UnrealEd",
 			});
 	}

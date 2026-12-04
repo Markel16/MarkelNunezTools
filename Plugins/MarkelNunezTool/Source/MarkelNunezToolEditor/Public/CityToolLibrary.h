@@ -3,6 +3,7 @@
 #pragma once
 
 #include "CoreMinimal.h"
+#include "City/CityStreetLayout.h"
 #include "Kismet/BlueprintFunctionLibrary.h"
 #include "CityToolLibrary.generated.h"
 
@@ -23,10 +24,21 @@ public:
 	UFUNCTION(BlueprintCallable, Category = "Markel Nunez Tools|City")
 	static bool GenerateCity(
 		double CitySizeMeters = 400.0,
-		double BlockSizeMeters = 60.0,
+		ECityStreetLayout StreetLayout = ECityStreetLayout::Voronoi,
+		double Irregularity = 0.7,
+		double GeneratorDensity = 2.8,
+		double MinAngleDegrees = 40.0,
+		double AvenueWidthMeters = 14.0,
+		double StreetWidthMeters = 8.0,
+		double SidewalkWidthMeters = 3.0,
+		double AvenueRatio = 0.3,
 		double BuildingDensity = 0.6,
 		double BuildingHeightMeters = 30.0,
 		double BuildingVariation = 0.5,
+		double CenterRadiusMeters = 100.0,
+		double PeripheryDensity = 0.3,
+		double PeripheryHeightMeters = 9.0,
+		double ZoneTransition = 0.5,
 		double ParkRatio = 0.15,
 		double ParkTreeDensity = 0.6,
 		double VegetationScaleVariation = 0.4,
@@ -54,10 +66,21 @@ public:
 	UFUNCTION(BlueprintCallable, Category = "Markel Nunez Tools|City")
 	static bool TestDeterminism(FString& Report,
 		double CitySizeMeters = 400.0,
-		double BlockSizeMeters = 60.0,
+		ECityStreetLayout StreetLayout = ECityStreetLayout::Voronoi,
+		double Irregularity = 0.7,
+		double GeneratorDensity = 2.8,
+		double MinAngleDegrees = 40.0,
+		double AvenueWidthMeters = 14.0,
+		double StreetWidthMeters = 8.0,
+		double SidewalkWidthMeters = 3.0,
+		double AvenueRatio = 0.3,
 		double BuildingDensity = 0.6,
 		double BuildingHeightMeters = 30.0,
 		double BuildingVariation = 0.5,
+		double CenterRadiusMeters = 100.0,
+		double PeripheryDensity = 0.3,
+		double PeripheryHeightMeters = 9.0,
+		double ZoneTransition = 0.5,
 		double ParkRatio = 0.15,
 		double ParkTreeDensity = 0.6,
 		double VegetationScaleVariation = 0.4,
